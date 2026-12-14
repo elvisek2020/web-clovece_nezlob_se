@@ -1,3 +1,6 @@
+import asyncio
+
+import anyio.from_thread
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,8 +11,6 @@ import main
 def clean_state():
     """Každý test začíná s prázdným globálním stavem serveru."""
     def reset():
-        for task in list(main.disconnect_tasks.values()):
-            task.cancel()
         for store in (
             main.rooms, main.connected_clients, main.player_tokens, main.player_room,
             main.player_last_activity, main.ip_connections, main.rate_limit_buckets,
@@ -22,10 +23,27 @@ def clean_state():
     reset()
 
 
+async def _cancel_background_tasks():
+    tasks = list(main.disconnect_tasks.values())
+    tasks += [r.bot_task for r in main.rooms.values() if r.bot_task]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @pytest.fixture
 def client():
-    # Bez "with" — neběží lifespan (úklidová smyčka a ping), testy jsou deterministické
-    return TestClient(main.app)
+    """TestClient, jehož všechna spojení běží v jedné smyčce událostí — jako na serveru.
+
+    Bez sdíleného portálu dostane každé WebSocket spojení vlastní vlákno a smyčku. Server pak
+    při rozesílání zapisuje do fronty jiné smyčky, což není bezpečné mezi vlákny: probuzení
+    příjemce se občas ztratí a test visí. Bez "with" neběží lifespan (úklid a ping).
+    """
+    with anyio.from_thread.start_blocking_portal() as portal:
+        test_client = TestClient(main.app)
+        test_client.portal = portal
+        yield test_client
+        portal.call(_cancel_background_tasks)
 
 
 def recv_until(ws, msg_type, limit=20):

@@ -513,3 +513,183 @@ def test_human_cannot_play_for_bots(client, monkeypatch):
         recv_until(ws, "solo_game_ended")
         assert joined["room_code"] not in main.rooms
         assert wait_for(lambda: room.bot_task.done())
+
+
+# ── Boti v multiplayer lobby a počet botů v solo ────────
+
+@pytest.mark.parametrize("bots,expected", [(1, 2), (2, 3), (3, 4), (0, 4), (5, 4), ("2", 4), (True, 4)])
+def test_solo_bot_count(client, bots, expected):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "create_room", "name": "Alice", "solo_mode": True, "bots": bots})
+        joined = recv_until(ws, "joined")
+        recv_until(ws, "game_state")
+        room = main.rooms[joined["room_code"]]
+        assert len(room.players) == expected
+        assert sum(p.is_bot for p in room.players) == expected - 1
+
+
+def test_solo_bot_count_survives_new_game(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "create_room", "name": "Alice", "solo_mode": True, "bots": 1})
+        joined = recv_until(ws, "joined")
+        recv_until(ws, "game_state")
+        room = main.rooms[joined["room_code"]]
+        room.status = GameStatus.FINISHED
+        ws.send_json({"type": "new_game"})
+        recv_until(ws, "game_started")
+        assert len(room.players) == 2
+
+
+def test_add_and_remove_bot_in_lobby(client):
+    with client.websocket_connect("/ws") as ws:
+        code = create_room(ws)["room_code"]
+        ws.send_json({"type": "add_bot"})
+        state = recv_until(ws, "lobby_state")
+        bots = [p for p in state["players"] if p["is_bot"]]
+        assert len(bots) == 1 and bots[0]["ready"] is True and bots[0]["color"] == "blue"
+        assert bots[0]["name"] == "Bot Modrý"
+        ws.send_json({"type": "remove_bot", "bot_id": bots[0]["player_id"]})
+        state = recv_until(ws, "lobby_state")
+        assert len(state["players"]) == 1
+        assert len(main.rooms[code].players) == 1
+
+
+def test_cannot_remove_human_as_bot(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        code = create_room(a)["room_code"]
+        bob = join_room(b, code, "Bob")
+        a.send_json({"type": "remove_bot", "bot_id": bob["player_id"]})
+        assert recv_until(a, "error")["message"] == "Bot nenalezen"
+        assert len(main.rooms[code].players) == 2
+
+
+def test_lobby_full_with_bots(client):
+    with client.websocket_connect("/ws") as ws:
+        create_room(ws)
+        for _ in range(3):
+            ws.send_json({"type": "add_bot"})
+            recv_until(ws, "lobby_state")
+        ws.send_json({"type": "add_bot"})
+        assert recv_until(ws, "error")["message"] == "Místnost je plná"
+
+
+def test_human_replaces_bot_when_room_full(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        code = create_room(a)["room_code"]
+        for _ in range(3):
+            a.send_json({"type": "add_bot"})
+            recv_until(a, "lobby_state")
+        join_room(b, code, "Bob")
+        room = main.rooms[code]
+        assert len(room.players) == 4
+        assert sum(p.is_bot for p in room.players) == 2
+        assert len({p.color for p in room.players}) == 4
+
+
+def test_bots_cannot_be_added_in_solo_or_during_game(client):
+    with client.websocket_connect("/ws") as ws:
+        create_room(ws, solo=True)
+        ws.send_json({"type": "add_bot"})
+        assert recv_until(ws, "error")["message"] == "Boty lze měnit jen v lobby"
+
+
+def test_human_with_bot_starts_game_when_ready(client, monkeypatch):
+    monkeypatch.setattr(main, "BOT_ACTION_DELAY", 30)
+    with client.websocket_connect("/ws") as ws:
+        code = create_room(ws)["room_code"]
+        ws.send_json({"type": "add_bot"})
+        state = recv_until(ws, "lobby_state")
+        assert state["can_start"] is False  # člověk ještě není připraven
+        ws.send_json({"type": "set_ready", "ready": True})
+        recv_until(ws, "game_started")
+        assert main.rooms[code].status == GameStatus.PLAYING
+
+
+def test_start_button_after_adding_bot_to_ready_player(client, monkeypatch):
+    monkeypatch.setattr(main, "BOT_ACTION_DELAY", 30)
+    with client.websocket_connect("/ws") as ws:
+        code = create_room(ws)["room_code"]
+        ws.send_json({"type": "set_ready", "ready": True})
+        assert recv_until(ws, "lobby_state")["can_start"] is False  # sám hrát nemůže
+        ws.send_json({"type": "add_bot"})
+        assert recv_until(ws, "lobby_state")["can_start"] is True
+        ws.send_json({"type": "start_game"})
+        recv_until(ws, "game_started")
+        assert main.rooms[code].status == GameStatus.PLAYING
+
+
+def test_bots_play_in_multiplayer(client, monkeypatch):
+    monkeypatch.setattr(main, "BOT_ACTION_DELAY", 0)
+    monkeypatch.setattr(main, "roll_dice", lambda: 3)
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        code = create_room(a)["room_code"]
+        join_room(b, code, "Bob")
+        a.send_json({"type": "add_bot"})
+        recv_until(a, "lobby_state")
+        room = main.rooms[code]
+        alice, bob, bot = room.players
+        for ws in (a, b):
+            ws.send_json({"type": "set_ready", "ready": True})
+        recv_until(a, "game_started")
+        for ws in (a, b):  # Alice a Bob odehrají po 3 pokusech
+            for _ in range(3):
+                ws.send_json({"type": "roll_dice"})
+                recv_until(ws, "dice_rolled")
+        bot_rolls = 0
+        while True:  # bot hraje sám (3 pokusy) a tah se vrátí Alici
+            msg = b.receive_json()
+            if msg["type"] == "dice_rolled" and msg["player_id"] == bot.player_id:
+                bot_rolls += 1
+            if msg["type"] == "game_state" and msg["current_player_id"] == alice.player_id and bot_rolls:
+                break
+        assert bot_rolls == 3
+
+
+def test_color_swap_with_bot(client):
+    with client.websocket_connect("/ws") as ws:
+        code = create_room(ws)["room_code"]  # Alice = red
+        ws.send_json({"type": "add_bot"})    # bot = blue
+        recv_until(ws, "lobby_state")
+        ws.send_json({"type": "select_color", "color": "blue"})
+        state = recv_until(ws, "lobby_state")
+        colors = {p["name"]: p["color"] for p in state["players"]}
+        assert colors == {"Alice": "blue", "Bot Červený": "red"}
+
+
+def test_last_human_leaving_lobby_with_bots_deletes_room(client):
+    with client.websocket_connect("/ws") as ws:
+        code = create_room(ws)["room_code"]
+        ws.send_json({"type": "add_bot"})
+        recv_until(ws, "lobby_state")
+        ws.send_json({"type": "leave_lobby"})
+        assert wait_for(lambda: code not in main.rooms)
+
+
+def test_game_continues_with_human_and_bot_after_other_leaves(client, monkeypatch):
+    monkeypatch.setattr(main, "BOT_ACTION_DELAY", 30)
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        code = create_room(a)["room_code"]
+        join_room(b, code, "Bob")
+        a.send_json({"type": "add_bot"})
+        recv_until(a, "lobby_state")
+        for ws in (a, b):
+            ws.send_json({"type": "set_ready", "ready": True})
+        recv_until(a, "game_started")
+        b.send_json({"type": "leave_lobby"})
+        recv_until(a, "player_disconnected")
+        room = main.rooms[code]
+        assert room.status == GameStatus.PLAYING
+        assert [p.name for p in room.players] == ["Alice", "Bot Zelený"]
+
+
+def test_new_game_keeps_bots_ready(client):
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        room = start_two_player_game(client, a, b)
+        room.status = GameStatus.WAITING
+        a.send_json({"type": "add_bot"})
+        recv_until(a, "lobby_state")
+        room.status = GameStatus.FINISHED
+        a.send_json({"type": "new_game"})
+        state = recv_until(a, "lobby_state")
+        ready = {p["name"]: p["ready"] for p in state["players"]}
+        assert ready == {"Alice": False, "Bob": False, "Bot Zelený": True}

@@ -105,7 +105,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const nameInput = document.getElementById("player-name");
     if (savedName && nameInput) nameInput.value = savedName;
 
-    // Vytvořit hru
+    const codeInput = document.getElementById("room-code-input");
+
+    // Hra s přáteli: založit místnost
     document.getElementById("create-room-btn")?.addEventListener("click", () => {
         const name = getNameFromInput();
         if (!name) return;
@@ -113,36 +115,56 @@ document.addEventListener("DOMContentLoaded", () => {
         openWebSocket();
     });
 
-    // Připojit se do místnosti
+    // Připojit se ke hře podle kódu
     document.getElementById("join-room-btn")?.addEventListener("click", () => {
         const name = getNameFromInput();
         if (!name) return;
-        const code = document.getElementById("room-code-input")?.value.trim().toUpperCase();
-        if (!code || code.length !== 4) {
-            showError("Zadejte 4-písmenný kód místnosti");
+        const code = codeInput?.value.trim().toUpperCase();
+        if (!code || !/^[A-Z]{4}$/.test(code)) {
+            showError("Zadejte čtyřpísmenný kód místnosti");
+            codeInput?.focus();
             return;
         }
         pendingAction = { type: "join_room", name, room_code: code };
         openWebSocket();
     });
 
-    // Solo režim
+    // Hra proti botům (jméno nepovinné)
+    initBotCount();
     document.getElementById("solo-mode-btn")?.addEventListener("click", (e) => {
         e.preventDefault();
-        const name = getNameFromInput() || "Solo Hráč";
-        pendingAction = { type: "create_room", name, solo_mode: true };
+        const name = nameInput?.value.trim() || "Hráč";
+        pendingAction = { type: "create_room", name, solo_mode: true, bots: getBotCount() };
         sessionStorage.setItem("player_name", name);
         openWebSocket();
     });
 
-    // Enter v jméně → vytvořit hru
-    nameInput?.addEventListener("keypress", (e) => {
-        if (e.key === "Enter") document.getElementById("create-room-btn")?.click();
+    nameInput?.addEventListener("input", () => document.querySelector(".login-name")?.classList.remove("needs-name"));
+    // Enter ve jméně: má-li hráč kód (třeba z odkazu), rovnou se připojí
+    nameInput?.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        if (/^[A-Z]{4}$/i.test(codeInput?.value.trim() || "")) document.getElementById("join-room-btn")?.click();
+        else nameInput.blur();
+    });
+    codeInput?.addEventListener("input", () => { codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z]/g, ""); });
+    codeInput?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") document.getElementById("join-room-btn")?.click();
     });
 
-    // Enter v kódu místnosti → připojit
-    document.getElementById("room-code-input")?.addEventListener("keypress", (e) => {
-        if (e.key === "Enter") document.getElementById("join-room-btn")?.click();
+    // Odkaz na hru (?room=ABCD) předvyplní kód
+    const linkCode = new URLSearchParams(window.location.search).get("room")?.toUpperCase();
+    if (linkCode && /^[A-Z]{4}$/.test(linkCode) && codeInput) {
+        codeInput.value = linkCode;
+        document.querySelector(".mode-join")?.classList.add("highlight");
+        if (!nameInput?.value) nameInput?.focus();
+    }
+
+    // Lobby: odkaz na hru a boti
+    document.getElementById("share-room-btn")?.addEventListener("click", shareRoomLink);
+    document.getElementById("add-bot-btn")?.addEventListener("click", () => sendMessage({ type: "add_bot" }));
+    document.getElementById("players-list")?.addEventListener("click", (e) => {
+        const btn = e.target.closest?.("[data-remove-bot]");
+        if (btn) sendMessage({ type: "remove_bot", bot_id: btn.getAttribute("data-remove-bot") });
     });
 
     // Lobby buttons
@@ -165,10 +187,47 @@ function getNameFromInput() {
     const input = document.getElementById("player-name");
     const name = input?.value.trim();
     if (!name) {
-        showError("Zadejte jméno");
+        showError("Nejdřív zadejte své jméno");
+        document.querySelector(".login-name")?.classList.add("needs-name");
+        input?.focus();
         return null;
     }
     return name;
+}
+
+function getBotCount() {
+    const n = Number(localStorage.getItem("solo_bots"));
+    return n >= 1 && n <= 3 ? n : 3;
+}
+
+function initBotCount() {
+    const buttons = document.querySelectorAll(".bot-count [data-bots]");
+    const render = () => buttons.forEach(b => b.setAttribute("aria-checked", String(Number(b.dataset.bots) === getBotCount())));
+    buttons.forEach(b => b.addEventListener("click", () => {
+        localStorage.setItem("solo_bots", b.dataset.bots);
+        render();
+    }));
+    render();
+}
+
+async function shareRoomLink() {
+    if (!roomCode) return;
+    const url = `${window.location.origin}/?room=${encodeURIComponent(roomCode)}`;
+    // Na mobilu nativní sdílení, jinak schránka
+    if (navigator.share) {
+        try {
+            await navigator.share({ title: "Člověče, nezlob se", text: `Pojď si zahrát! Kód místnosti: ${roomCode}`, url });
+            return;
+        } catch (e) {
+            if (e?.name === "AbortError") return;
+        }
+    }
+    try {
+        await navigator.clipboard.writeText(url);
+        showToast("Odkaz na hru je zkopírovaný");
+    } catch {
+        showToast(`Odkaz na hru: ${url}`);
+    }
 }
 
 // ── WebSocket ────────────────────────────────────
@@ -262,6 +321,9 @@ function handleMessage(message) {
             sessionStorage.setItem("player_name", playerName);
             sessionStorage.setItem("room_code", roomCode);
 
+            // Kód z odkazu už není potřeba — po obnovení stránky se hráč vrací přes token
+            if (window.location.search) history.replaceState(null, "", "/");
+            document.querySelector(".mode-join")?.classList.remove("highlight");
             // Solo hru server spouští sám, přijde rovnou game_started
             if (!message.solo_mode) showScreen("lobby-screen");
             break;
@@ -459,7 +521,7 @@ function updateLobby(state) {
 
     state.players.forEach(player => {
         const div = document.createElement("div");
-        div.className = `player-item ${player.ready ? "ready" : ""}`;
+        div.className = `player-item ${player.ready ? "ready" : ""} ${player.is_bot ? "is-bot" : ""}`;
         let statusText = isGameActive
             ? (player.pieces_count === 4 ? "Vyhrál!" : "Ve hře")
             : (player.ready ? "✓ Připraven" : "Čeká...");
@@ -469,8 +531,15 @@ function updateLobby(state) {
         const colorDot = colorName
             ? `<span style="display:inline-block;width:20px;height:20px;background:${colorHex};border-radius:50%;margin-right:8px;border:2px solid #333;"></span>`
             : '';
+        if (player.is_bot) statusText = isGameActive ? statusText : "Připraven";
+        const badge = player.is_bot ? `<span class="bot-badge">bot</span>` : "";
+        const you = player.player_id === playerId ? " (vy)" : "";
+        const removable = player.is_bot && !isGameActive && !state.solo_mode;
+        const removeBtn = removable
+            ? `<button type="button" class="remove-bot-btn" data-remove-bot="${escapeHtml(player.player_id)}" aria-label="Odebrat ${escapeHtml(player.name)}" title="Odebrat bota">×</button>`
+            : "";
 
-        div.innerHTML = `<div class="player-item-left">${colorDot}<span class="player-name">${escapeHtml(player.name)}</span></div><span class="ready-status">${statusText}</span>`;
+        div.innerHTML = `<div class="player-item-left">${colorDot}<span class="player-name">${escapeHtml(player.name)}${you}</span>${badge}</div><div class="player-item-right"><span class="ready-status">${statusText}</span>${removeBtn}</div>`;
         playersList.appendChild(div);
     });
 
@@ -479,6 +548,11 @@ function updateLobby(state) {
     const myPlayer = state.players.find(p => p.player_id === playerId);
     const readyBtn = document.getElementById("ready-btn");
     const startBtn = document.getElementById("start-game-btn");
+    const addBotBtn = document.getElementById("add-bot-btn");
+    const shareBtn = document.getElementById("share-room-btn");
+    const maxPlayers = state.max_players || 4;
+    if (addBotBtn) addBotBtn.style.display = (!isGameActive && !state.solo_mode && state.players.length < maxPlayers) ? "" : "none";
+    if (shareBtn) shareBtn.style.display = (!isGameActive && !state.solo_mode && state.players.length < maxPlayers) ? "" : "none";
 
     if (isGameActive) {
         if (readyBtn) readyBtn.style.display = "none";
@@ -491,6 +565,7 @@ function updateLobby(state) {
                 readyBtn.textContent = isReady ? "Zrušit" : "Připraven";
             }
         }
+        // Start ručně jen když všichni připraveni a čeká se (např. po přidání bota); jinak startuje sám
         if (startBtn) startBtn.style.display = state.can_start ? "" : "none";
     }
 
@@ -509,14 +584,17 @@ function updateColorSelection(state) {
     btns.innerHTML = "";
 
     const allColors = state.all_colors || ["red", "blue", "green", "yellow"];
-    const usedColors = new Set(state.players.filter(p => p.player_id !== playerId).map(p => p.color).filter(Boolean));
+    // Barvu bota si hráč může vzít (bot dostane jeho barvu), barvu jiného člověka ne
+    const usedColors = new Set(state.players.filter(p => p.player_id !== playerId && !p.is_bot).map(p => p.color).filter(Boolean));
+    const botColors = new Set(state.players.filter(p => p.is_bot).map(p => p.color));
 
     allColors.forEach(color => {
         const button = document.createElement("button");
         button.className = "color-btn";
         button.style.backgroundColor = COLORS[color];
         button.style.border = myPlayer.color === color ? "3px solid #333" : "1px solid #ccc";
-        button.title = usedColors.has(color) ? `${COLOR_NAMES[color]} (obsazeno)` : COLOR_NAMES[color];
+        button.title = usedColors.has(color) ? `${COLOR_NAMES[color]} (obsazeno)`
+            : botColors.has(color) ? `${COLOR_NAMES[color]} (vyměnit s botem)` : COLOR_NAMES[color];
         button.setAttribute("aria-label", button.title);
         button.disabled = usedColors.has(color) && myPlayer.color !== color;
         if (myPlayer.color === color) button.innerHTML = "✓";
@@ -537,13 +615,13 @@ function updateLobbyStatus(state, isGameActive) {
     if (isGameActive) {
         div.textContent = state.status === "playing" ? "Probíhá hra" : "Hra skončila";
     } else if (state.can_start) {
-        div.textContent = "Všichni jsou připraveni!";
+        div.textContent = "Všichni jsou připraveni — spusťte hru.";
         div.classList.add("ready");
     } else if (state.players.length < 2) {
-        div.textContent = `Čekáme na další hráče (${state.players.length}/4). Pošlete jim kód místnosti.`;
+        div.textContent = "Pošlete přátelům kód nebo odkaz, nebo přidejte bota.";
         div.classList.add("waiting");
     } else {
-        div.textContent = `Hra začne, až budou všichni připraveni (${state.players.length}/4).`;
+        div.textContent = `Hra začne, až budou všichni připraveni (${state.players.length}/${state.max_players || 4}).`;
         div.classList.add("waiting");
     }
 }

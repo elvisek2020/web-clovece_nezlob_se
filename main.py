@@ -48,6 +48,7 @@ GAME_INACTIVITY_TIMEOUT = 1800  # zrušit místnost (lobby, hru i dohranou hru) 
 
 COLOR_NAMES_CS = {"red": "Červený", "blue": "Modrý", "green": "Zelený", "yellow": "Žlutý"}
 ROOM_CODE_LENGTH = 4
+MAX_PLAYERS = 4
 BOT_ACTION_DELAY = 0.8  # s mezi akcemi bota (hod, tah), aby hráč stihl sledovat animace
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -218,17 +219,17 @@ async def send_to_player(pid: str, message: dict):
             logger.error(f"Chyba při odesílání zprávy hráči {pid}")
 
 
-async def send_lobby_state(room: GameSession):
-    can_start = (
-        len(room.players) >= 2
+def lobby_can_start(room: GameSession) -> bool:
+    """Hru lze spustit: aspoň 2 hráči (boti se počítají) a všichni připraveni (boti vždy jsou)."""
+    return (
+        room.status == GameStatus.WAITING
+        and len(room.players) >= (1 if room.solo_mode else 2)
         and all(p.ready for p in room.players)
-        and room.status == GameStatus.WAITING
-    ) or (
-        room.solo_mode
-        and len(room.players) >= 1
-        and all(p.ready for p in room.players)
-        and room.status == GameStatus.WAITING
     )
+
+
+async def send_lobby_state(room: GameSession):
+    can_start = lobby_can_start(room)
 
     used_colors = {p.color for p in room.players if p.color}
     available_colors = [c for c in room.COLORS if c not in used_colors]
@@ -242,6 +243,7 @@ async def send_lobby_state(room: GameSession):
         "available_colors": available_colors,
         "all_colors": room.COLORS,
         "solo_mode": room.solo_mode,
+        "max_players": MAX_PLAYERS,
     })
 
 
@@ -291,20 +293,32 @@ async def send_game_state_to_player(pid: str, room: GameSession):
     await send_to_player(pid, game_state_message(room))
 
 
-def add_solo_bots(room: GameSession):
+def bot_name(color: str) -> str:
+    return f"Bot {COLOR_NAMES_CS.get(color, color)}"
+
+
+def create_bot(room: GameSession) -> Optional[Player]:
+    """Přidá bota s první volnou barvou. Bot je vždy připraven a hraje za něj server."""
     used = {p.color for p in room.players if p.color}
-    for color in [c for c in room.COLORS if c not in used]:
-        if len(room.players) >= 4:
+    free = [c for c in room.COLORS if c not in used]
+    if len(room.players) >= MAX_PLAYERS or not free:
+        return None
+    bot = Player(
+        player_id=str(uuid.uuid4()),
+        name=bot_name(free[0]),
+        token=str(uuid.uuid4()),
+        color=free[0],
+        is_bot=True,
+    )
+    bot.ready = True
+    room.players.append(bot)
+    return bot
+
+
+def add_solo_bots(room: GameSession):
+    for _ in range(room.solo_bots):
+        if not create_bot(room):
             break
-        bot = Player(
-            player_id=str(uuid.uuid4()),
-            name=f"Bot {COLOR_NAMES_CS.get(color, color)}",
-            token=str(uuid.uuid4()),
-            color=color,
-            is_bot=True,
-        )
-        bot.ready = True
-        room.players.append(bot)
 
 
 async def start_room_game(room: GameSession) -> Optional[str]:
@@ -467,7 +481,8 @@ async def remove_player_and_notify(pid: str, reason: str):
     remove_player_from_room(pid, room)
 
     solo_owner_left = room.solo_mode and room.solo_player_id == pid
-    if not room.players or solo_owner_left:
+    only_bots_left = not any(not p.is_bot for p in room.players)
+    if only_bots_left or solo_owner_left:
         delete_room(room.room_code)
         return
 
@@ -680,8 +695,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
 
                 solo_mode = message.get("solo_mode") is True
+                bots = message.get("bots", 3)
+                if not isinstance(bots, int) or isinstance(bots, bool) or not 1 <= bots <= MAX_PLAYERS - 1:
+                    bots = 3
                 code = generate_room_code()
-                room = GameSession(room_code=code, solo_mode=solo_mode, creator_ip=client_ip)
+                room = GameSession(room_code=code, solo_mode=solo_mode, creator_ip=client_ip, solo_bots=bots)
                 rooms[code] = room
 
                 player_id = str(uuid.uuid4())
@@ -740,9 +758,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_json({"type": "error", "message": "Místnost je v solo režimu"})
                     continue
 
-                if len(room.players) >= 4:
-                    await websocket.send_json({"type": "error", "message": "Místnost je plná"})
-                    continue
+                if len(room.players) >= MAX_PLAYERS:
+                    # Plnou místnost s botem uvolní bot — člověk má přednost
+                    bot = next((p for p in reversed(room.players) if p.is_bot), None)
+                    if not bot:
+                        await websocket.send_json({"type": "error", "message": "Místnost je plná"})
+                        continue
+                    room.players.remove(bot)
 
                 if any(p.name.lower() == name.lower() for p in room.players):
                     await websocket.send_json({"type": "error", "message": "Jméno je již obsazené"})
@@ -899,12 +921,36 @@ async def handle_room_message(
             await websocket.send_json({"type": "error", "message": "Neplatná barva"})
             return
 
-        used = {p.color for p in room.players if p.player_id != player_id and p.color}
-        if color in used:
+        holder = next((p for p in room.players if p.player_id != player_id and p.color == color), None)
+        if holder and not holder.is_bot:
             await websocket.send_json({"type": "error", "message": "Tato barva je již obsazena"})
             return
+        if holder:
+            # Bot se s hráčem vymění o barvu
+            old = player.color or next(c for c in room.COLORS if c not in {p.color for p in room.players})
+            holder.color = old
+            holder.name = bot_name(old)
 
         player.color = color
+        await send_lobby_state(room)
+
+    # ── add_bot / remove_bot (multiplayer lobby) ──
+    elif msg_type in ("add_bot", "remove_bot"):
+        if room.solo_mode or room.status != GameStatus.WAITING:
+            await websocket.send_json({"type": "error", "message": "Boty lze měnit jen v lobby"})
+            return
+        if msg_type == "add_bot":
+            if not create_bot(room):
+                await websocket.send_json({"type": "error", "message": "Místnost je plná"})
+                return
+        else:
+            bot_id = message.get("bot_id")
+            bot = room.get_player(bot_id) if isinstance(bot_id, str) else None
+            if not bot or not bot.is_bot:
+                await websocket.send_json({"type": "error", "message": "Bot nenalezen"})
+                return
+            room.players.remove(bot)
+        room.last_activity = time.time()
         await send_lobby_state(room)
 
     # ── set_ready ─────────────────────────────────
@@ -913,9 +959,8 @@ async def handle_room_message(
         if not player:
             return
         player.ready = message.get("ready") is True
-        if (not room.solo_mode and room.status == GameStatus.WAITING
-                and len(room.players) >= 2 and all(p.ready for p in room.players)):
-            # Všichni připraveni → hra startuje sama (dřív to dělal každý klient a vznikaly chyby)
+        if not room.solo_mode and lobby_can_start(room):
+            # Všichni připraveni (boti vždy) → hra startuje sama
             error = await start_room_game(room)
             if error:
                 await websocket.send_json({"type": "error", "message": error})
@@ -1031,7 +1076,7 @@ async def handle_room_message(
             room.solo_player_id = solo_player_id
 
         for p in room.players:
-            p.ready = False
+            p.ready = p.is_bot  # boti zůstávají připraveni
             p.stats_turns = 0
             p.stats_deployments = 0
             p.stats_moves = 0

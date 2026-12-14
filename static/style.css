@@ -1314,3 +1314,361 @@ button.solo-mode-btn.btn-secondary.active:hover {
         scrollbar-width: thin;
     }
 }
+
+/* ── Přihlášení: jméno + tři způsoby hry ── */
+/* Obrazovka se posouvá s celou stránkou (dřív position: fixed — na mobilu by karty zajely pod nadpis) */
+#login-screen:not(.hidden) {
+    position: relative;
+    inset: auto;
+    height: auto;
+    min-height: calc(100vh - 40px);
+    justify-content: flex-start;
+    padding: 90px 0 10px;
+    background: none;
+}
+
+.login-panel {
+    width: min(1000px, 100%);
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.login-name {
+    align-self: center;
+    width: min(440px, 100%);
+    background: rgba(255, 255, 255, 0.96);
+    border-radius: 16px;
+    padding: 18px 22px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+    text-align: center;
+}
+
+.login-name label {
+    display: block;
+    margin-bottom: 10px;
+    font-weight: 700;
+    font-size: 1.1em;
+    color: #2c3e50;
+}
+
+.login-name input,
+.mode-card .room-code-input {
+    width: 100%;
+    padding: 12px 14px;
+    font-size: 17px;
+    border: 2px solid #ddd;
+    border-radius: 10px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+.login-name input {
+    text-align: center;
+}
+
+.login-name input:focus,
+.mode-card .room-code-input:focus {
+    border-color: #667eea;
+    box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.2);
+}
+
+.login-name.needs-name input {
+    border-color: #e74c3c;
+    box-shadow: 0 0 0 3px rgba(231, 76, 60, 0.2);
+}
+
+.mode-grid {
+    display: grid;
+    /* minmax(0, …): sloupce stejně široké i když má obsah (pole na kód) větší minimální šířku */
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+}
+
+.mode-card {
+    --accent: #667eea;
+    --accent-soft: rgba(102, 126, 234, 0.12);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 22px 20px 20px;
+    background: rgba(255, 255, 255, 0.96);
+    border-radius: 16px;
+    border-top: 6px solid var(--accent);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.mode-card:hover,
+.mode-card.highlight {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+}
+
+.mode-card.highlight {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+}
+
+.mode-solo { --accent: #e74c3c; --accent-soft: rgba(231, 76, 60, 0.12); }
+.mode-friends { --accent: #3498db; --accent-soft: rgba(52, 152, 219, 0.12); }
+.mode-join { --accent: #27ae60; --accent-soft: rgba(39, 174, 96, 0.12); }
+
+.mode-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.mode-card h2 {
+    margin: 0;
+    font-size: 1.25em;
+    color: #2c3e50;
+}
+
+.mode-card p {
+    margin: 0;
+    color: #555;
+    font-size: 0.95em;
+    line-height: 1.4;
+}
+
+.mode-card .mode-btn {
+    margin-top: auto;
+    background: var(--accent);
+}
+
+.mode-card .mode-btn:hover {
+    filter: brightness(1.08);
+}
+
+.bot-count {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 6px;
+}
+
+.bot-count-label {
+    margin-right: 4px;
+    color: #555;
+    font-size: 0.95em;
+}
+
+.bot-count button {
+    width: 44px;
+    height: 40px;
+    border: 2px solid #ddd;
+    border-radius: 10px;
+    background: #fff;
+    font-size: 1.05em;
+    font-weight: 700;
+    color: #555;
+    cursor: pointer;
+}
+
+.bot-count button[aria-checked="true"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+}
+
+.mode-card .join-room-row {
+    width: 100%;
+    margin: auto 0 0;
+}
+
+.mode-card .join-room-row .room-code-input {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    text-align: center;
+    text-transform: uppercase;
+    font-weight: 700;
+    letter-spacing: 4px;
+}
+
+.mode-card .join-room-row .mode-btn {
+    flex: 0 0 auto;
+    width: auto;
+    margin: 0;
+}
+
+.login-panel .error-message {
+    align-self: center;
+    width: min(440px, 100%);
+    margin: 0;
+    text-align: center;
+}
+
+.app-version {
+    text-align: center;
+    font-size: 0.85em;
+    color: #444;
+    text-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
+}
+
+@media (max-width: 860px) {
+    .mode-grid {
+        grid-template-columns: 1fr;
+        gap: 14px;
+    }
+
+    .mode-card {
+        display: grid;
+        grid-template-columns: 48px 1fr;
+        grid-template-areas:
+            "icon title"
+            "icon text"
+            "extra extra"
+            "btn btn";
+        column-gap: 14px;
+        row-gap: 6px;
+        align-items: center;
+        text-align: left;
+        padding: 16px;
+    }
+
+    .mode-card:hover {
+        transform: none;
+    }
+
+    .mode-icon { grid-area: icon; width: 48px; height: 48px; align-self: start; }
+    .mode-card h2 { grid-area: title; font-size: 1.1em; }
+    .mode-card p { grid-area: text; font-size: 0.9em; }
+    .mode-card .bot-count { grid-area: extra; justify-self: start; margin: 4px 0 0; }
+    .mode-card .mode-btn { grid-area: btn; margin-top: 6px; }
+    .mode-card .join-room-row { grid-area: btn; margin-top: 6px; }
+
+    #login-screen:not(.hidden) {
+        padding-top: 70px;
+    }
+}
+
+/* ── Lobby: odkaz na hru a boti ── */
+.btn-link {
+    display: block;
+    margin: -6px auto 14px;
+    padding: 6px 10px;
+    background: none;
+    border: none;
+    color: #3498db;
+    font-weight: 600;
+    font-size: 0.95em;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.btn-add-bot {
+    display: block;
+    width: 100%;
+    margin: -8px 0 16px;
+    padding: 10px;
+    border: 2px dashed #bbb;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.7);
+    color: #555;
+    font-weight: 600;
+    font-size: 0.95em;
+    cursor: pointer;
+}
+
+.btn-add-bot:hover {
+    border-color: #667eea;
+    color: #667eea;
+}
+
+.bot-badge {
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: #e8eaf6;
+    color: #5c6bc0;
+    font-size: 0.75em;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.remove-bot-btn {
+    margin-left: 10px;
+    width: 30px;
+    height: 30px;
+    border: none;
+    border-radius: 50%;
+    background: #eee;
+    color: #666;
+    font-size: 1.1em;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.remove-bot-btn:hover {
+    background: #f8d7da;
+    color: #c0392b;
+}
+
+.player-item-right {
+    display: flex;
+    align-items: center;
+}
+
+/* Lobby se posouvá se stránkou a začíná pod nadpisem (dřív fixed + centrování → překryv s nadpisem) */
+#lobby-screen:not(.hidden) {
+    position: relative;
+    inset: auto;
+    height: auto;
+    min-height: calc(100vh - 40px);
+    justify-content: flex-start;
+    padding: 90px 0 10px;
+    background: none;
+}
+
+#lobby-screen .lobby-box {
+    margin: auto;
+}
+
+@media (max-width: 860px) {
+    #lobby-screen:not(.hidden) {
+        padding-top: 70px;
+    }
+
+    .lobby-box {
+        min-width: 0;
+        width: 100%;
+    }
+}
+
+.player-item-left {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.player-item-left .player-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.player-item .ready-status {
+    white-space: nowrap;
+}
+
+/* Na úzkém displeji stačí u bota štítek (je připraven vždy) */
+@media (max-width: 480px) {
+    .player-item.is-bot .ready-status {
+        display: none;
+    }
+}

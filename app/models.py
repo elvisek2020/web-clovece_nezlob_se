@@ -101,6 +101,7 @@ class GameSession:
     initial_rolls_remaining: Dict[str, int] = field(default_factory=dict)
     solo_mode: bool = False
     solo_player_id: Optional[str] = None
+    solo_bots: int = 3  # počet soupeřů-botů v solo hře (1–3)
     created_at: float = field(default_factory=time.time)
     last_activity: float = field(default_factory=time.time)
     creator_ip: str = ""  # jen pro limit místností na IP, neposílá se klientům

@@ -10,8 +10,10 @@ Online verze klasické deskové hry Člověče, nezlob se pro 2–4 hráče nebo
 
 ## ✨ Funkce
 
-- ✅ Real-time multiplayer hra pro 2–4 hráče v samostatných místnostech (kód místnosti)
-- ✅ Solo režim proti třem botům, kteří hrají sami
+- ✅ Úvodní stránka se třemi cestami: hra proti botům, hra s přáteli, připojení ke hře
+- ✅ Real-time multiplayer hra pro 2–4 hráče v samostatných místnostech (kód nebo odkaz `?room=KÓD`)
+- ✅ Boti i v multiplayeru: volná místa v lobby lze doplnit boty
+- ✅ Solo režim proti 1–3 botům, kteří hrají sami
 - ✅ Animovaný pohyb figurek po políčkách a hod kostkou, zvýraznění posledního tahu
 - ✅ Náhled tahu (kam figurka dojde, koho vyhodí) a tlačítka pro volbu figurky
 - ✅ Mobilní rozvržení s kostkou v pevné liště dole
@@ -23,13 +25,14 @@ Online verze klasické deskové hry Člověče, nezlob se pro 2–4 hráče nebo
 
 ## 📖 Použití
 
-### Multiplayer režim (2–4 hráči)
+### Hra s přáteli (2–4 hráči, lidé i boti)
 
-1. **Založení hry**: Zadejte jméno a klikněte na „Vytvořit hru“. Zobrazí se kód místnosti.
-2. **Připojení**: Ostatní zadají jméno a kód místnosti a kliknou na „Připojit se“.
-3. **Výběr barvy**: Vyberte si volnou barvu.
-4. **Připravenost**: Klikněte na „Připraven“.
-5. **Spuštění hry**: Když jsou všichni připraveni, klikněte na „Spustit hru“.
+1. **Založení hry**: Zadejte jméno a v kartě „Hra s přáteli“ klikněte na „Založit hru“. Zobrazí se kód místnosti.
+2. **Pozvání**: Pošlete přátelům kód, nebo tlačítkem „Poslat odkaz na hru“ odkaz `…/?room=KÓD` (na mobilu nativní sdílení, jinak schránka).
+3. **Připojení**: Ostatní zadají jméno a kód v kartě „Připojit se ke hře“ (z odkazu je kód předvyplněný). Když je místnost plná a je v ní bot, nový hráč ho nahradí.
+4. **Boti**: Tlačítkem „+ Přidat bota“ doplníte volná místa, křížkem bota odeberete. Boti jsou vždy připraveni a hrají sami.
+5. **Výběr barvy**: Vyberte si barvu. Barvu bota si můžete vzít, bot dostane tu vaši.
+6. **Spuštění hry**: Hra začne sama, jakmile jsou připraveni všichni hráči (aspoň 2 včetně botů). Pokud už jste připraveni a přidáte bota, spusťte ji tlačítkem „Spustit hru“.
 6. **Hraní**:
    - Hoďte kostkou tlačítkem „Hodit kostkou“
    - Táhněte kliknutím na zvýrazněnou figurku nebo na tlačítko s jejím číslem (najetím myší uvidíte, kam dojde)
@@ -40,8 +43,8 @@ Online verze klasické deskové hry Člověče, nezlob se pro 2–4 hráče nebo
 
 ### Solo režim
 
-1. **Spuštění**: Zadejte jméno a klikněte na „Solo režim“. Hra začne hned.
-2. **Boti**: Zbývající tři barvy hrají boti sami: házejí a táhnou s krátkou pauzou, abyste tahy viděli. Volí vyhození, nasazení a vstup do domečku a vyhýbají se políčkům, kde je může soupeř vyhodit.
+1. **Spuštění**: Jméno je nepovinné. V kartě „Hra proti botům“ zvolte počet soupeřů (1–3, volba se pamatuje) a klikněte na „Hrát proti botům“. Hra začne hned.
+2. **Boti**: Soupeře hrají boti sami: házejí a táhnou s krátkou pauzou, abyste tahy viděli. Volí vyhození, nasazení a vstup do domečku a vyhýbají se políčkům, kde je může soupeř vyhodit.
 3. **Hraní**: Hrajete svou barvou, na tahu jste jen ve svém kole.
 4. **Ukončení**: Hru lze kdykoliv ukončit tlačítkem „Ukončit hru“, „Nová hra“ na konci začne rovnou další.
 
@@ -173,11 +176,13 @@ Zprávy jsou JSON objekty s polem `type`.
 
 | Klient → server | Parametry |
 |---|---|
-| `create_room` | `name`, `solo_mode` (bool) |
+| `create_room` | `name`, `solo_mode` (bool), `bots` (1–3, jen solo) |
 | `join_room` | `name`, `room_code` |
 | `reconnect` | `token` |
 | `select_color` | `color` (`red`, `blue`, `green`, `yellow`) |
 | `set_ready` | `ready` (bool) |
+| `add_bot` | – (lobby, ne solo) |
+| `remove_bot` | `bot_id` |
 | `start_game`, `roll_dice`, `skip_turn`, `leave_lobby`, `end_solo_game`, `new_game` | – |
 | `move_piece` | `piece_id` |
 
