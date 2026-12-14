@@ -64,3 +64,14 @@ def test_version_loader_survives_broken_file(tmp_path, monkeypatch):
 def test_head_requests_for_monitoring(client):
     assert client.head("/").status_code == 200
     assert client.head("/health").status_code == 200
+
+
+def test_no_native_dialogs_in_frontend():
+    """Konvence: žádné alert()/confirm()/prompt() — blokují stránku i WebSocket, jen vlastní modal."""
+    import re
+    code = "\n".join(
+        line for line in Path("static/app.js").read_text().splitlines()
+        if not line.lstrip().startswith(("//", "*", "/*"))
+    )
+    assert not re.search(r"(?<![\w.])(alert|confirm|prompt)\s*\(", code)
+    assert 'id="confirm-overlay"' in Path("static/index.html").read_text()

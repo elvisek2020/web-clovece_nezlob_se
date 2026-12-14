@@ -1017,40 +1017,10 @@ button.solo-mode-btn.btn-secondary.active:hover {
 }
 
 /* Game End Overlay */
-.game-end-overlay {
-    display: none;
-    position: fixed;
-    top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0,0,0,0.7);
-    z-index: 1000;
-    align-items: center;
-    justify-content: center;
-}
 
-.game-end-box {
-    background: #fff;
-    border-radius: 16px;
-    padding: 40px 50px;
-    text-align: center;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.3);
-    max-width: 400px;
-}
 
-.game-end-box h2 {
-    margin: 0 0 12px;
-    color: #333;
-}
 
-.game-end-box p {
-    font-size: 1.15em;
-    margin-bottom: 24px;
-    color: #555;
-}
 
-.game-end-box button {
-    margin: 0 8px;
-    min-width: 120px;
-}
 
 /* In-game toast */
 .toast-stack {
@@ -1671,4 +1641,103 @@ button.solo-mode-btn.btn-secondary.active:hover {
     .player-item.is-bot .ready-status {
         display: none;
     }
+}
+
+/* ── Modální dialog (potvrzení, hlášení, konec hry) ── */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(20, 24, 40, 0.6);
+    backdrop-filter: blur(3px);
+    animation: modal-fade 0.15s ease-out;
+}
+
+.modal-overlay[hidden] {
+    display: none;
+}
+
+.modal {
+    width: min(420px, 100%);
+    padding: 26px 26px 22px;
+    background: #fff;
+    border-radius: 16px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
+    text-align: center;
+    animation: modal-pop 0.18s ease-out;
+}
+
+.modal-title {
+    margin: 0 0 10px;
+    font-size: 1.3em;
+    color: #2c3e50;
+}
+
+.modal-message {
+    margin: 0 0 22px;
+    color: #555;
+    line-height: 1.45;
+}
+
+.modal-message[hidden] {
+    display: none;
+}
+
+.modal-footer {
+    display: flex;
+    gap: 10px;
+}
+
+.modal-footer button {
+    flex: 1 1 0;
+    margin: 0;
+}
+
+.modal-footer button:focus-visible {
+    outline: 3px solid #2c3e50;
+    outline-offset: 2px;
+}
+
+.btn-danger {
+    padding: 12px 24px;
+    font-size: 16px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: bold;
+    width: 100%;
+    margin-top: 10px;
+    background: #c0392b;
+    color: #fff;
+    transition: all 0.3s;
+}
+
+.btn-danger:hover {
+    background: #a93226;
+}
+
+body.modal-open {
+    overflow: hidden;
+}
+
+@keyframes modal-fade {
+    from { opacity: 0; }
+}
+
+@keyframes modal-pop {
+    from { transform: scale(0.94); opacity: 0; }
+}
+
+@media (max-width: 480px) {
+    .modal-footer {
+        flex-direction: column-reverse;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal-overlay, .modal { animation: none; }
 }

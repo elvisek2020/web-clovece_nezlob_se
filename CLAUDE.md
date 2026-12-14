@@ -32,7 +32,8 @@ Linter ani formatter v projektu není. CI (`.github/workflows/docker.yml`) spust
 
 - IP klienta je `websocket.client.host`. `X-Forwarded-For` ručně nečti: zpracuje ho uvicorn jen od adres ve `FORWARDED_ALLOW_IPS`. Rate limit je na spojení, limit spojení na IP.
 - Každé pole ze zprávy ověř typově (`as_str`, `is True`, `isinstance`) — nevalidní vstup nesmí shodit spojení.
-- CSP povoluje skripty jen ze souborů: žádné inline `<script>` ani `onclick=`, události přes `addEventListener`. Text od uživatele do `innerHTML` jen přes `escapeHtml`.
+- CSP povoluje skripty jen ze souborů: žádné inline `<script>` ani `onclick=`, události přes `addEventListener`.
+- Žádné `alert()` / `confirm()` / `prompt()` (hlídá test): dialogy jdou přes jeden modal `#confirm-overlay` v `index.html` — `confirmAction(title, message, okLabel, cb, danger)` podle konvence `web-app-interactions`, obecně `openModal({title, message, buttons, kind, dismissible})`. Escape a klik na pozadí zavírají (jen když `dismissible`), Tab zůstává v dialogu, fokus se vrací. Konec hry je nezavíratelný modal `kind: "game-end"`; herní klávesy (mezerník) při otevřeném dialogu nefungují. Text od uživatele do `innerHTML` jen přes `escapeHtml`.
 - `index.html` je statický, server při startu nahradí `__APP_VERSION__` verzí ze `static/version.json` (zobrazení a `?v=` u CSS/JS). Verze se načítá jednou při startu.
 
 ## Testy

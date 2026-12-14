@@ -363,11 +363,11 @@ function handleMessage(message) {
             break;
 
         case "game_end":
-            showGameEndOverlay(message.winner_name);
+            showGameEndDialog(message.winner_name);
             break;
 
         case "return_to_lobby":
-            hideGameEndOverlay();
+            if (modalKind === "game-end") closeModal();
             showScreen("lobby-screen");
             break;
 
@@ -418,7 +418,7 @@ function showError(message) {
         el.classList.add("show");
         setTimeout(() => el.classList.remove("show"), 5000);
     } else {
-        alert(message);
+        showToast(message, "error");
     }
 }
 
@@ -461,14 +461,20 @@ function handleLeaveLobby() {
 
 function handleEndGame() {
     const solo = currentGameState?.solo_mode;
-    const running = currentGameState?.status === "playing";
-    if (running && !confirm(solo ? "Opravdu ukončit hru?" : "Opravdu opustit rozehranou hru?")) return;
+    const leave = () => {
+        if (solo) {
+            if (ws && ws.readyState === WebSocket.OPEN) sendMessage({ type: "end_solo_game" });
+            clearSession();
+            showScreen("login-screen");
+        } else {
+            handleLeaveLobby();
+        }
+    };
+    if (currentGameState?.status !== "playing") { leave(); return; }
     if (solo) {
-        if (ws && ws.readyState === WebSocket.OPEN) sendMessage({ type: "end_solo_game" });
-        clearSession();
-        showScreen("login-screen");
+        confirmAction("Ukončit hru?", "Rozehraná hra proti botům skončí a nepůjde se k ní vrátit.", "Ukončit hru", leave, true);
     } else {
-        handleLeaveLobby();
+        confirmAction("Opustit hru?", "Ostatní hráči budou pokračovat bez vás. Zpět do této hry se už nepřipojíte.", "Opustit hru", leave, true);
     }
 }
 
@@ -480,6 +486,7 @@ function isMyTurn(state) {
 function handleGameKeys(e) {
     // Mezerník / Enter = hodit kostkou (jen na herní obrazovce a mimo formulářová pole)
     if (e.key !== " " && e.key !== "Enter") return;
+    if (isModalOpen()) return;
     if (document.getElementById("game-screen")?.classList.contains("hidden")) return;
     if (["INPUT", "TEXTAREA", "BUTTON", "SELECT"].includes(document.activeElement?.tagName)) return;
     const btn = document.getElementById("roll-dice-btn");
@@ -658,8 +665,7 @@ function updateGame(state) {
     if (state.status === "finished" && state.winner_id) {
         // Po obnovení stránky nebo návratu po výpadku musí být konec hry vidět
         const winner = state.players?.find(p => p.player_id === state.winner_id);
-        const overlay = document.getElementById("game-end-overlay");
-        if (winner && (!overlay || overlay.style.display === "none")) showGameEndOverlay(winner.name);
+        if (winner && modalKind !== "game-end") showGameEndDialog(winner.name);
     }
 }
 
@@ -776,7 +782,11 @@ async function initializeBoard() {
         pawnsLayer.addEventListener('mouseout', () => showMovePreview(null));
     } catch (error) {
         console.error('Board init error:', error);
-        alert('Chyba při načítání hrací plochy. Obnovte stránku.');
+        openModal({
+            title: "Hrací plochu se nepodařilo načíst",
+            message: "Zkuste stránku obnovit. Ve hře budete pokračovat tam, kde jste skončili.",
+            buttons: [{ label: "Obnovit stránku", kind: "primary", onClick: () => window.location.reload() }],
+        });
     }
 }
 
@@ -1008,39 +1018,122 @@ function handlePawnClick(event) {
     }
 }
 
-// ── Game end overlay ─────────────────────────────
+// ── Modální dialog ───────────────────────────────
+// Jeden dialog (#confirm-overlay) pro potvrzení, hlášení i konec hry. Žádné confirm()/alert():
+// ty blokují stránku (i WebSocket zprávy), nejdou nastylovat a na mobilu vypadají cize.
 
-function showGameEndOverlay(winnerName) {
-    let overlay = document.getElementById("game-end-overlay");
-    if (!overlay) {
-        overlay = document.createElement("div");
-        overlay.id = "game-end-overlay";
-        overlay.className = "game-end-overlay";
-        document.body.appendChild(overlay);
-    }
-    overlay.innerHTML = `
-        <div class="game-end-box">
-            <h2>Hra skončila!</h2>
-            <p>Vyhrál: <strong>${escapeHtml(winnerName)}</strong></p>
-            <button type="button" class="btn-primary" data-action="new-game">Nová hra</button>
-            <button type="button" class="btn-secondary" data-action="leave">Odejít</button>
-        </div>
-    `;
-    // Bez inline onclick — CSP povoluje jen skripty ze souborů
-    overlay.querySelector('[data-action="new-game"]').addEventListener("click", () => {
-        sendMessage({ type: "new_game" });
-        hideGameEndOverlay();
-    });
-    overlay.querySelector('[data-action="leave"]').addEventListener("click", () => {
-        hideGameEndOverlay();
-        handleLeaveLobby();
-    });
-    overlay.style.display = "flex";
+let modalKind = null;          // co je otevřené ("confirm", "game-end", …), null = nic
+let modalDismissible = true;   // smí Escape / klik na pozadí dialog zavřít
+let modalCancel = null;        // co udělat při zavření bez volby
+let modalReturnFocus = null;   // kam vrátit fokus po zavření
+
+function isModalOpen() {
+    return modalKind !== null;
 }
 
-function hideGameEndOverlay() {
-    const o = document.getElementById("game-end-overlay");
-    if (o) o.style.display = "none";
+/**
+ * Otevře modální dialog.
+ * buttons: [{ label, kind: "primary" | "secondary" | "danger", onClick }] — první tlačítko je vlevo,
+ * fokus dostane poslední (hlavní akce). dismissible: false = Escape ani pozadí dialog nezavřou.
+ */
+function openModal({ title, message, buttons, kind = "dialog", dismissible = true, onCancel = null }) {
+    const overlay = document.getElementById("confirm-overlay");
+    if (!overlay) return false;
+    if (!isModalOpen()) modalReturnFocus = document.activeElement;
+    document.getElementById("confirm-title").textContent = title;
+    const msg = document.getElementById("confirm-message");
+    msg.textContent = message || "";
+    msg.hidden = !message;
+
+    const actions = document.getElementById("confirm-actions");
+    actions.innerHTML = "";
+    buttons.forEach(({ label, kind: btnKind = "secondary", onClick }) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn-${btnKind}`;
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+            closeModal(false);
+            if (onClick) onClick();
+        });
+        actions.appendChild(btn);
+    });
+
+    modalKind = kind;
+    modalDismissible = dismissible;
+    modalCancel = onCancel;
+    overlay.hidden = false;
+    document.body.classList.add("modal-open");
+    actions.lastElementChild?.focus();
+    return true;
+}
+
+function closeModal(cancelled = true) {
+    const overlay = document.getElementById("confirm-overlay");
+    if (!overlay || !isModalOpen()) return;
+    const cancel = cancelled ? modalCancel : null;
+    overlay.hidden = true;
+    document.body.classList.remove("modal-open");
+    modalKind = null;
+    modalCancel = null;
+    const back = modalReturnFocus;
+    modalReturnFocus = null;
+    if (back?.isConnected && !back.closest?.(".hidden")) back.focus();
+    if (cancel) cancel();
+}
+
+// Potvrzení akce (API podle konvence web-app-interactions)
+function confirmAction(title, message, okLabel, cb, danger) {
+    return openModal({
+        title,
+        message,
+        kind: "confirm",
+        buttons: [
+            { label: "Zrušit", kind: "secondary" },
+            { label: okLabel || "Potvrdit", kind: danger ? "danger" : "primary", onClick: cb },
+        ],
+    });
+}
+
+function closeConfirm() {
+    closeModal();
+}
+
+// Escape zavírá, Tab zůstává uvnitř dialogu, klik na ztmavené pozadí zavírá
+document.addEventListener("keydown", (e) => {
+    if (!isModalOpen()) return;
+    if (e.key === "Escape") {
+        e.preventDefault();
+        if (modalDismissible) closeModal();
+        return;
+    }
+    if (e.key === "Tab") {
+        const focusable = [...document.querySelectorAll("#confirm-overlay button")];
+        if (!focusable.length) return;
+        const first = focusable[0], last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        else if (!e.target.closest?.("#confirm-overlay")) { e.preventDefault(); first.focus(); }
+    }
+}, true);
+
+document.addEventListener("click", (e) => {
+    if (e.target.id === "confirm-overlay" && modalDismissible) closeModal();
+});
+
+function showGameEndDialog(winnerName) {
+    const me = currentGameState?.players?.find(p => p.player_id === playerId);
+    const iWon = me && currentGameState?.winner_id === me.player_id;
+    openModal({
+        kind: "game-end",
+        title: iWon ? "Vyhráli jste!" : "Hra skončila",
+        message: iWon ? "Všechny vaše figurky jsou v domečku." : `Vyhrál: ${winnerName}`,
+        dismissible: false,
+        buttons: [
+            { label: "Odejít", kind: "secondary", onClick: handleLeaveLobby },
+            { label: "Nová hra", kind: "primary", onClick: () => sendMessage({ type: "new_game" }) },
+        ],
+    });
 }
 
 function escapeHtml(text) {
