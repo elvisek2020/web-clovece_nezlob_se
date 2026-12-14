@@ -24,7 +24,7 @@ class Piece:
     piece_id: str
     player_id: str
     status: PieceStatus = PieceStatus.HOME
-    position: Optional[int] = 0  # home:0..3, track:0..51, home_lane:0..3, finished:None
+    position: Optional[int] = 0  # home:0..3, track:0..51, home_lane:0..3, finished: políčko domečku 0..3
     home_position: int = 0  # Pořadí v domečku (0-3) - stabilní home slot
     
     def to_dict(self) -> Dict[str, Any]:
@@ -46,6 +46,7 @@ class Player:
     color: Optional[str] = None  # Barva hráče (red, blue, green, yellow) - nastaví se při inicializaci hry
     pieces: List[Piece] = field(default_factory=list)
     ready: bool = False
+    is_bot: bool = False  # virtuální hráč v solo režimu, táhne za něj server
     start_position: int = 0  # Startovní pozice na hrací ploše
     # Statistiky
     stats_turns: int = 0  # Počet tahů
@@ -70,6 +71,7 @@ class Player:
             "name": self.name,
             "color": self.color,
             "ready": self.ready,
+            "is_bot": self.is_bot,
             "start_position": self.start_position,
             "pieces": [] if hide_pieces else [p.to_dict() for p in self.pieces],
             "pieces_count": len([p for p in self.pieces if p.status == PieceStatus.FINISHED]),
@@ -92,15 +94,19 @@ class GameSession:
     current_player_id: Optional[str] = None
     last_dice_roll: int = 0
     can_roll_dice: bool = True
+    # Poslední hod zůstává vidět i po předání tahu (last_dice_roll se nuluje)
+    last_roll_value: int = 0
+    last_roll_player_id: Optional[str] = None
     winner_id: Optional[str] = None
     initial_rolls_remaining: Dict[str, int] = field(default_factory=dict)
     solo_mode: bool = False
     solo_player_id: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     last_activity: float = field(default_factory=time.time)
+    creator_ip: str = ""  # jen pro limit místností na IP, neposílá se klientům
+    bot_task: Optional[Any] = field(default=None, repr=False, compare=False)  # asyncio.Task tahů botů
     
     COLORS = ["red", "blue", "green", "yellow"]
-    START_POSITIONS = [0, 13, 26, 39]
     
     def get_player(self, player_id: str) -> Optional[Player]:
         """Získá hráče podle ID"""
@@ -142,6 +148,7 @@ class GameSession:
             "current_player_id": self.current_player_id,
             "last_dice_roll": self.last_dice_roll,
             "can_roll_dice": self.can_roll_dice,
+            "last_roll": {"player_id": self.last_roll_player_id, "value": self.last_roll_value},
             "winner_id": self.winner_id,
             "solo_mode": self.solo_mode,
             "solo_player_id": self.solo_player_id,

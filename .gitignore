@@ -6,6 +6,8 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
+.pytest_cache/
 ENV/
 build/
 develop-eggs/
@@ -34,8 +36,8 @@ wheels/
 .DS_Store
 Thumbs.db
 
-# Docker
-.dockerignore
+# Tajné údaje – commituje se jen .env.example
+.env
 
 # Logs
 *.log
@@ -43,3 +45,4 @@ Thumbs.db
 # Lokální pomocné adresáře – nikdy necommitovat
 _backup/
 _docs/
+.cursor/

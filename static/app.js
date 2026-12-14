@@ -16,9 +16,22 @@ const COLORS = {
     yellow: "#f1c40f"
 };
 
+const COLOR_NAMES = { red: "Červená", blue: "Modrá", green: "Zelená", yellow: "Žlutá" };
+
+// Kód zavření, kterým server ukončí staré spojení, když se hráč připojí odjinud
+const WS_CLOSE_REPLACED = 4000;
+
 let boardAnchors = {};
 let boardSvgElement = null;
 let pawnsLayer = null;
+let markersLayer = null;          // stopa posledního tahu a náhled cíle (pod figurkami)
+
+// Figurky zůstávají v SVG mezi stavy, aby šly animovat: piece_id -> {g, anchorId, x, y, status, position}
+const pieceEls = new Map();
+let lastMovedPieceId = null;
+const STEP_MS = 110;              // délka jednoho kroku animace figurky
+const PIECE_R = 21;               // poloměr figurky v jednotkách SVG (políčka jsou po 60)
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const STACK_OFFSETS = [
     { dx: 0, dy: 0 },
@@ -72,7 +85,7 @@ function pawnToAnchorId(pawn) {
         if (pawn.position !== undefined && pawn.position !== null) pos = Math.min(Math.max(pawn.position, 0), 3);
         return `lane-${color}-${pos}`;
     }
-    if (status === "finished") return `lane-${color}-3`;
+    if (status === "finished") return `lane-${color}-${pawn.position ?? 3}`;
 
     return `home-${color}-0`;
 }
@@ -138,6 +151,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("leave-btn")?.addEventListener("click", handleLeaveLobby);
     document.getElementById("roll-dice-btn")?.addEventListener("click", () => sendMessage({ type: "roll_dice" }));
     document.getElementById("end-game-btn")?.addEventListener("click", handleEndGame);
+    document.addEventListener("keydown", handleGameKeys);
 
     // Reconnect pokud máme token
     if (token && playerId) {
@@ -145,14 +159,6 @@ document.addEventListener("DOMContentLoaded", () => {
         openWebSocket();
     }
 
-    // Verze
-    fetch('/static/version.json')
-        .then(r => r.json())
-        .then(data => {
-            const el = document.getElementById('app-version');
-            if (el && data.version) el.textContent = data.version;
-        })
-        .catch(() => {});
 });
 
 function getNameFromInput() {
@@ -192,7 +198,14 @@ function openWebSocket() {
 
     ws.onerror = () => {};
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
+        if (event.code === WS_CLOSE_REPLACED) {
+            // Hra je otevřená v jiném okně — znovu se nepřipojovat, jinak by se okna přetahovala
+            clearSession();
+            showScreen("login-screen");
+            showError("Hra byla otevřena v jiném okně");
+            return;
+        }
         if (token) {
             reconnectAttempts++;
             const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), MAX_RECONNECT_DELAY);
@@ -249,14 +262,8 @@ function handleMessage(message) {
             sessionStorage.setItem("player_name", playerName);
             sessionStorage.setItem("room_code", roomCode);
 
-            if (message.solo_mode) {
-                setTimeout(() => {
-                    sendMessage({ type: "set_ready", ready: true });
-                    setTimeout(() => sendMessage({ type: "start_game" }), 500);
-                }, 500);
-            }
-
-            showScreen("lobby-screen");
+            // Solo hru server spouští sám, přijde rovnou game_started
+            if (!message.solo_mode) showScreen("lobby-screen");
             break;
 
         case "reconnected":
@@ -283,12 +290,14 @@ function handleMessage(message) {
             break;
 
         case "dice_rolled": {
-            const cp = currentGameState?.players?.find(p => p.player_id === currentGameState?.current_player_id);
-            updateDice(message.dice_roll, cp?.color || null);
+            const roller = currentGameState?.players?.find(p => p.player_id === message.player_id);
+            rollDiceAnimation(message.dice_roll, roller?.color || null);
+            announceRoll(message);
             break;
         }
 
         case "piece_moved":
+            lastMovedPieceId = message.result?.piece_id || null;
             break;
 
         case "game_end":
@@ -308,6 +317,7 @@ function handleMessage(message) {
         case "error":
             if (message.message === "Neplatný token" || message.message === "Místnost již neexistuje") {
                 clearSession();
+                showScreen("login-screen");
             }
             showError(message.message);
             break;
@@ -335,6 +345,12 @@ function clearSession() {
 
 function showError(message) {
     const el = document.getElementById("login-error");
+    const loginVisible = !document.getElementById("login-screen")?.classList.contains("hidden");
+    if (!loginVisible) {
+        // Mimo přihlášení by chyba v #login-error nebyla vidět
+        showToast(message, "error");
+        return;
+    }
     if (el) {
         el.textContent = message;
         el.classList.add("show");
@@ -344,11 +360,21 @@ function showError(message) {
     }
 }
 
-function showToast(text) {
+function showToast(text, kind = "info") {
+    let stack = document.getElementById("toast-stack");
+    if (!stack) {
+        stack = document.createElement("div");
+        stack.id = "toast-stack";
+        stack.className = "toast-stack";
+        stack.setAttribute("role", "status");
+        stack.setAttribute("aria-live", "polite");
+        document.body.appendChild(stack);
+    }
+    while (stack.children.length >= 3) stack.firstElementChild.remove();
     const toast = document.createElement("div");
-    toast.className = "game-toast";
+    toast.className = `game-toast ${kind === "error" ? "error" : ""}`;
     toast.textContent = text;
-    document.body.appendChild(toast);
+    stack.appendChild(toast);
     requestAnimationFrame(() => toast.classList.add("show"));
     setTimeout(() => {
         toast.classList.remove("show");
@@ -372,9 +398,48 @@ function handleLeaveLobby() {
 }
 
 function handleEndGame() {
-    if (ws && ws.readyState === WebSocket.OPEN) sendMessage({ type: "end_solo_game" });
-    clearSession();
-    showScreen("login-screen");
+    const solo = currentGameState?.solo_mode;
+    const running = currentGameState?.status === "playing";
+    if (running && !confirm(solo ? "Opravdu ukončit hru?" : "Opravdu opustit rozehranou hru?")) return;
+    if (solo) {
+        if (ws && ws.readyState === WebSocket.OPEN) sendMessage({ type: "end_solo_game" });
+        clearSession();
+        showScreen("login-screen");
+    } else {
+        handleLeaveLobby();
+    }
+}
+
+function isMyTurn(state) {
+    // I v solo režimu hraje člověk jen svou barvou, za boty táhne server
+    return state.current_player_id === playerId;
+}
+
+function handleGameKeys(e) {
+    // Mezerník / Enter = hodit kostkou (jen na herní obrazovce a mimo formulářová pole)
+    if (e.key !== " " && e.key !== "Enter") return;
+    if (document.getElementById("game-screen")?.classList.contains("hidden")) return;
+    if (["INPUT", "TEXTAREA", "BUTTON", "SELECT"].includes(document.activeElement?.tagName)) return;
+    const btn = document.getElementById("roll-dice-btn");
+    if (btn && !btn.disabled) {
+        e.preventDefault();
+        btn.click();
+    }
+}
+
+function pluralAttempts(n) {
+    if (n === 1) return "1 pokus";
+    if (n >= 2 && n <= 4) return `${n} pokusy`;
+    return `${n} pokusů`;
+}
+
+function announceRoll(message) {
+    const who = message.player_id === playerId ? "Vy" : message.player_name;
+    if (message.attempts_left > 0) {
+        showToast(`${who}: ${message.dice_roll} — ještě ${pluralAttempts(message.attempts_left)} o šestku`);
+    } else if (message.turn_ended) {
+        showToast(`${who}: ${message.dice_roll} — žádný možný tah`);
+    }
 }
 
 // ── Lobby UI ─────────────────────────────────────
@@ -451,7 +516,8 @@ function updateColorSelection(state) {
         button.className = "color-btn";
         button.style.backgroundColor = COLORS[color];
         button.style.border = myPlayer.color === color ? "3px solid #333" : "1px solid #ccc";
-        button.title = usedColors.has(color) ? "Obsazeno" : color;
+        button.title = usedColors.has(color) ? `${COLOR_NAMES[color]} (obsazeno)` : COLOR_NAMES[color];
+        button.setAttribute("aria-label", button.title);
         button.disabled = usedColors.has(color) && myPlayer.color !== color;
         if (myPlayer.color === color) button.innerHTML = "✓";
         button.onclick = () => {
@@ -471,18 +537,13 @@ function updateLobbyStatus(state, isGameActive) {
     if (isGameActive) {
         div.textContent = state.status === "playing" ? "Probíhá hra" : "Hra skončila";
     } else if (state.can_start) {
-        if (state.solo_mode) {
-            div.textContent = "Klikněte na 'Spustit hru' pro solo režim.";
-            div.classList.add("ready");
-        } else {
-            div.textContent = "Všichni jsou připraveni! Hra začne automaticky...";
-            div.classList.add("ready");
-            setTimeout(() => {
-                if (state.can_start && state.status === "waiting") sendMessage({ type: "start_game" });
-            }, 1000);
-        }
+        div.textContent = "Všichni jsou připraveni!";
+        div.classList.add("ready");
+    } else if (state.players.length < 2) {
+        div.textContent = `Čekáme na další hráče (${state.players.length}/4). Pošlete jim kód místnosti.`;
+        div.classList.add("waiting");
     } else {
-        div.textContent = `Čekáme na hráče... (${state.players.length}/4)`;
+        div.textContent = `Hra začne, až budou všichni připraveni (${state.players.length}/4).`;
         div.classList.add("waiting");
     }
 }
@@ -495,24 +556,77 @@ function updateGame(state) {
         updateStatistics(state.players, sid);
     }
 
-    const soloBox = document.getElementById("solo-end-game-box");
-    if (soloBox) soloBox.style.display = (state.solo_mode && state.solo_player_id === playerId) ? "block" : "none";
+    const endBtn = document.getElementById("end-game-btn");
+    if (endBtn) endBtn.textContent = state.solo_mode ? "Ukončit hru" : "Opustit hru";
 
+    const myTurn = isMyTurn(state);
     const diceBtn = document.getElementById("roll-dice-btn");
-    const isMyTurn = state.solo_mode ? (state.solo_player_id === playerId) : (state.current_player_id === playerId);
-    if (diceBtn) diceBtn.disabled = !(isMyTurn && state.can_roll_dice);
+    if (diceBtn) diceBtn.disabled = !(state.status === "playing" && myTurn && state.can_roll_dice);
 
+    // Kostka: aktuální hod, jinak poslední hod (ztlumeně), aby nezmizel hned po předání tahu
     const cp = state.players?.find(p => p.player_id === state.current_player_id);
-    updateDice(state.last_dice_roll > 0 ? state.last_dice_roll : null, cp?.color || null);
+    if (state.last_dice_roll > 0) {
+        updateDice(state.last_dice_roll, cp?.color || null, false);
+    } else if (state.last_roll?.value > 0) {
+        const roller = state.players?.find(p => p.player_id === state.last_roll.player_id);
+        updateDice(state.last_roll.value, roller?.color || null, true);
+    } else {
+        updateDice(null, null, false);
+    }
+    updateTurnInfo(state, cp, myTurn);
     updatePlayers(state.players, state.current_player_id);
     updateGameBoard(state);
+
+    if (state.status === "finished" && state.winner_id) {
+        // Po obnovení stránky nebo návratu po výpadku musí být konec hry vidět
+        const winner = state.players?.find(p => p.player_id === state.winner_id);
+        const overlay = document.getElementById("game-end-overlay");
+        if (winner && (!overlay || overlay.style.display === "none")) showGameEndOverlay(winner.name);
+    }
 }
 
-function updateDice(value, color) {
+function updateTurnInfo(state, cp, myTurn) {
+    const el = document.getElementById("turn-info");
+    if (!el) return;
+    if (state.status !== "playing" || !cp) { el.textContent = ""; return; }
+    const hex = COLORS[cp.color] || "#333";
+    el.style.borderColor = hex;
+    const action = state.can_roll_dice ? "hoďte kostkou" : "vyberte figurku";
+    if (myTurn) {
+        el.innerHTML = `<strong style="color:${hex}">Jste na tahu</strong> — ${action}`;
+    } else {
+        el.innerHTML = `Na tahu: <strong style="color:${hex}">${escapeHtml(cp.name)}</strong>${cp.is_bot ? " (bot)" : ""}`;
+    }
+}
+
+let diceRolling = false;
+let pendingDice = null;
+
+function rollDiceAnimation(finalValue, color) {
+    // Krátké „protočení“ kostky; stav, který mezitím přijde, se zobrazí až po něm
+    const el = document.getElementById("dice");
+    if (!el || reduceMotion) { updateDice(finalValue, color, false); return; }
+    diceRolling = true;
+    pendingDice = [finalValue, color, false];
+    el.classList.add("rolling");
+    let ticks = 0;
+    const timer = setInterval(() => {
+        el.textContent = 1 + Math.floor(Math.random() * 6);
+        if (++ticks >= 7) {
+            clearInterval(timer);
+            diceRolling = false;
+            el.classList.remove("rolling");
+            updateDice(...pendingDice);
+        }
+    }, 60);
+}
+
+function updateDice(value, color, stale) {
     const el = document.getElementById("dice");
     if (!el) return;
+    if (diceRolling) { pendingDice = [value, color, stale]; return; }
     el.textContent = value || "?";
-    el.className = `dice dice-${value || "unknown"}`;
+    el.className = `dice dice-${value || "unknown"}${stale ? " stale" : ""}`;
     if (color && COLORS[color]) {
         el.style.backgroundColor = COLORS[color];
         el.style.color = "#fff";
@@ -532,7 +646,8 @@ function updatePlayers(players, currentPlayerId) {
         const div = document.createElement("div");
         div.className = `player-card ${p.player_id === currentPlayerId ? "current" : ""}`;
         const hex = COLORS[p.color || 'red'] || COLORS.red;
-        div.innerHTML = `<div class="player-name" style="color:${hex};font-weight:bold;">${escapeHtml(p.name)}</div>`;
+        const finished = (p.pieces || []).filter(x => x.status === "finished").length;
+        div.innerHTML = `<div class="player-name" style="color:${hex};font-weight:bold;">${escapeHtml(p.name)}</div><div class="player-progress" title="Figurky v cíli">${finished}/4 v cíli</div>`;
         container.appendChild(div);
     });
 }
@@ -568,11 +683,19 @@ async function initializeBoard() {
         validateAnchors(boardAnchors);
         pawnsLayer = boardSvgElement.querySelector('#pawns-layer');
         if (!pawnsLayer) {
-            pawnsLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+            pawnsLayer = document.createElementNS(SVG_NS, "g");
             pawnsLayer.setAttribute("id", "pawns-layer");
             boardSvgElement.appendChild(pawnsLayer);
         }
+        markersLayer = document.createElementNS(SVG_NS, "g");
+        markersLayer.setAttribute("id", "markers-layer");
+        boardSvgElement.insertBefore(markersLayer, pawnsLayer);
         pawnsLayer.addEventListener('click', handlePawnClick);
+        pawnsLayer.addEventListener('mouseover', (e) => {
+            const g = e.target.closest?.('[data-pawn-id]');
+            if (g?.classList.contains('clickable')) showMovePreview(g.getAttribute('data-pawn-id'));
+        });
+        pawnsLayer.addEventListener('mouseout', () => showMovePreview(null));
     } catch (error) {
         console.error('Board init error:', error);
         alert('Chyba při načítání hrací plochy. Obnovte stránku.');
@@ -587,74 +710,210 @@ function updateGameBoard(state) {
     renderPiecesSVG(state);
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function trackPath(from, to) {
+    const ids = [];
+    for (let i = from; i !== to; ) { i = (i + 1) % 52; ids.push(`track-${i}`); }
+    return ids;
+}
+
+// Políčka, po kterých figurka při tahu projde (poslední = cíl). Skoky domů a z domu jsou přímé.
+function movePath(prev, next, color, startIndex) {
+    const nextId = pawnToAnchorId({ ...next, color });
+    if (prev.status === "home" || next.status === "home") return [nextId];
+    const inLane = (s) => s === "home_lane" || s === "finished";
+    if (prev.status === "track" && next.status === "track") {
+        return trackPath(prev.position, next.position);
+    }
+    if (prev.status === "track" && inLane(next.status)) {
+        const entry = (startIndex + 51) % 52;
+        const ids = prev.position === entry ? [] : trackPath(prev.position, entry);
+        for (let i = 0; i <= next.position; i++) ids.push(`lane-${color}-${i}`);
+        return ids;
+    }
+    if (inLane(prev.status) && inLane(next.status)) {
+        const ids = [];
+        for (let i = prev.position + 1; i <= next.position; i++) ids.push(`lane-${color}-${i}`);
+        return ids.length ? ids : [nextId];
+    }
+    return [nextId];
+}
+
+function animatePiece(entry, points, delay = 0) {
+    const g = entry.g;
+    if (entry.anim) entry.anim.finish();
+    const last = points[points.length - 1];
+    g.style.transform = `translate(${last.x}px, ${last.y}px)`;
+    if (reduceMotion || points.length < 2) return 0;
+    // Každý krok je „skok“: uprostřed mezi políčky se figurka mírně zvětší
+    const frames = [{ transform: `translate(${points[0].x}px, ${points[0].y}px) scale(1)` }];
+    for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        frames.push({ transform: `translate(${(a.x + b.x) / 2}px, ${(a.y + b.y) / 2}px) scale(1.25)` });
+        frames.push({ transform: `translate(${b.x}px, ${b.y}px) scale(1)` });
+    }
+    const duration = STEP_MS * (points.length - 1);
+    entry.anim = g.animate(frames, { duration, delay, easing: "linear", fill: "backwards" });
+    return duration + delay;
+}
+
+function createPieceElement(piece, colorName, number) {
+    const g = document.createElementNS(SVG_NS, "g");
+    g.setAttribute("data-pawn-id", piece.piece_id);
+    const hit = document.createElementNS(SVG_NS, "circle");   // větší neviditelná plocha pro klepnutí
+    hit.setAttribute("class", "piece-hit");
+    hit.setAttribute("r", 29);
+    hit.setAttribute("fill", "transparent");
+    const circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("class", "piece-body");
+    circle.setAttribute("r", PIECE_R);
+    circle.setAttribute("fill", COLORS[colorName] || "#ccc");
+    const text = document.createElementNS(SVG_NS, "text");
+    text.setAttribute("y", 6);
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("font-size", "17");
+    text.setAttribute("font-weight", "bold");
+    text.setAttribute("fill", colorName === "yellow" ? "#333" : "#fff");
+    text.textContent = number;
+    g.append(hit, circle, text);
+    return g;
+}
+
 function renderPiecesSVG(state) {
     if (!pawnsLayer || !boardAnchors) return;
-    pawnsLayer.innerHTML = "";
 
-    const groups = {};
+    // Které figurky lze táhnout, určuje server (stejná pravidla jako při tahu)
+    const movable = new Set(isMyTurn(state) ? (state.movable_piece_ids || []) : []);
+    const items = [];
+    const perAnchor = {};
     state.players.forEach((player, pi) => {
-        const colorName = player.color || ['red','blue','green','yellow'][pi] || 'red';
+        const colorName = player.color || ['red', 'blue', 'green', 'yellow'][pi] || 'red';
         player.pieces.forEach((piece, idx) => {
-            const anchorId = pawnToAnchorId({ ...piece, color: colorName, home_position: piece.home_position !== undefined ? piece.home_position : idx });
+            const anchorId = pawnToAnchorId({ ...piece, color: colorName, home_position: piece.home_position ?? idx });
             const anchor = boardAnchors[anchorId];
             if (!anchor) return;
-            if (!groups[anchorId]) groups[anchorId] = [];
-            groups[anchorId].push({ piece, player, colorName, pieceIndex: idx, anchor });
+            const stackIndex = perAnchor[anchorId] = (perAnchor[anchorId] ?? -1) + 1;
+            const offset = STACK_OFFSETS[stackIndex] || { dx: 0, dy: 0 };
+            items.push({ piece, player, colorName, idx, anchorId, x: anchor.x + offset.dx, y: anchor.y + offset.dy });
         });
     });
 
-    Object.entries(groups).forEach(([, group]) => {
-        group.forEach((item, index) => {
-            const { piece, player, colorName, pieceIndex, anchor } = item;
-            const offset = STACK_OFFSETS[index] || { dx: 0, dy: 0 };
-
-            const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-            g.setAttribute("data-pawn-id", piece.piece_id);
-            g.setAttribute("data-player-id", player.player_id);
-            g.setAttribute("class", `piece-group piece-${colorName}`);
-
-            const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-            circle.setAttribute("cx", anchor.x + offset.dx);
-            circle.setAttribute("cy", anchor.y + offset.dy);
-            circle.setAttribute("r", 18);
-            circle.setAttribute("fill", COLORS[colorName] || "#ccc");
-            circle.setAttribute("stroke", "#333");
-            circle.setAttribute("stroke-width", "3");
-
-            const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
-            text.setAttribute("x", anchor.x + offset.dx);
-            text.setAttribute("y", anchor.y + offset.dy + 6);
-            text.setAttribute("text-anchor", "middle");
-            text.setAttribute("font-size", "16");
-            text.setAttribute("font-weight", "bold");
-            text.setAttribute("fill", colorName === 'yellow' ? "#333" : "#fff");
-            text.textContent = pieceIndex + 1;
-
-            g.appendChild(circle);
-            g.appendChild(text);
-
-            const isMyTurn = state.solo_mode ? (state.solo_player_id === playerId) : (state.current_player_id === playerId);
-            const hasDice = !state.can_roll_dice && state.last_dice_roll > 0;
-            const isMyPiece = state.solo_mode ? player.player_id === state.current_player_id : player.player_id === playerId;
-            const notFinished = piece.status !== "finished";
-            const inHome = piece.status === "home";
-            const canPlace = inHome && state.last_dice_roll === 6;
-            const onBoard = piece.status === "track" || piece.status === "home_lane";
-            const canMoveBoard = onBoard && state.last_dice_roll > 0;
-            const canMove = isMyTurn && hasDice && isMyPiece && notFinished && (canPlace || canMoveBoard);
-
-            if (canMove) {
-                g.setAttribute("class", `piece-group piece-${colorName} clickable`);
-                g.style.cursor = "pointer";
-                circle.setAttribute("stroke", "#ffc107");
-                circle.setAttribute("stroke-width", "4");
+    // Nejdřív tažená figurka, vyhozené se vrací domů až po jejím doskoku
+    let moverDuration = 0;
+    const seen = new Set();
+    const captured = [];
+    items.forEach(item => {
+        const { piece, colorName, player } = item;
+        seen.add(piece.piece_id);
+        let entry = pieceEls.get(piece.piece_id);
+        if (!entry) {
+            entry = { g: createPieceElement(piece, colorName, item.idx + 1) };
+            pieceEls.set(piece.piece_id, entry);
+            pawnsLayer.appendChild(entry.g);
+            entry.g.style.transform = `translate(${item.x}px, ${item.y}px)`;
+        } else if (entry.anchorId !== item.anchorId) {
+            if (piece.status === "home" && entry.status !== "home") {
+                captured.push({ entry, item });
             } else {
-                g.style.cursor = "default";
-                if (piece.status === "finished") g.style.opacity = "0.8";
+                const ids = movePath(entry, piece, colorName, player.start_position ?? 0);
+                const points = [{ x: entry.x, y: entry.y }, ...ids.slice(0, -1).map(id => boardAnchors[id]).filter(Boolean), { x: item.x, y: item.y }];
+                pawnsLayer.appendChild(entry.g); // tažená figurka navrch
+                if (piece.piece_id === lastMovedPieceId) drawMoveTrail(entry.x, entry.y, colorName);
+                moverDuration = Math.max(moverDuration, animatePiece(entry, points));
             }
+        } else if (entry.x !== item.x || entry.y !== item.y) {
+            entry.g.style.transform = `translate(${item.x}px, ${item.y}px)`;
+        }
+        Object.assign(entry, { anchorId: item.anchorId, x: item.x, y: item.y, status: piece.status, position: piece.position });
 
-            pawnsLayer.appendChild(g);
-        });
+        const g = entry.g;
+        g.classList.toggle("clickable", movable.has(piece.piece_id));
+        g.classList.toggle("finished", piece.status === "finished");
+        g.classList.toggle("last-moved", piece.piece_id === lastMovedPieceId);
+        g.setAttribute("aria-label", `${COLOR_NAMES[colorName] || ""} figurka ${item.idx + 1}`);
+    });
+    captured.forEach(({ entry, item }) => {
+        animatePiece(entry, [{ x: entry.x, y: entry.y }, { x: item.x, y: item.y }], moverDuration);
+        Object.assign(entry, { x: item.x, y: item.y });
+    });
+    // Figurky hráčů, kteří odešli
+    for (const [id, entry] of pieceEls) {
+        if (!seen.has(id)) { entry.g.remove(); pieceEls.delete(id); }
+    }
+    renderMoveChoices(state, movable);
+}
+
+function drawMoveTrail(x, y, colorName) {
+    if (!markersLayer) return;
+    markersLayer.querySelectorAll(".move-trail").forEach(el => el.remove());
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("class", "move-trail");
+    c.setAttribute("cx", x);
+    c.setAttribute("cy", y);
+    c.setAttribute("r", PIECE_R);
+    c.setAttribute("stroke", COLORS[colorName] || "#333");
+    markersLayer.appendChild(c);
+}
+
+function moveInfo(pieceId) {
+    return (currentGameState?.movable_moves || []).find(m => m.piece_id === pieceId);
+}
+
+function showMovePreview(pieceId) {
+    if (!markersLayer) return;
+    markersLayer.querySelectorAll(".move-target").forEach(el => el.remove());
+    pieceEls.forEach(e => e.g.classList.remove("preview"));
+    const move = pieceId && moveInfo(pieceId);
+    const cp = currentGameState?.players?.find(p => p.player_id === currentGameState.current_player_id);
+    if (!move || !cp) return;
+    pieceEls.get(pieceId)?.g.classList.add("preview");
+    const anchor = boardAnchors[pawnToAnchorId({ status: move.status, position: move.position, color: cp.color })];
+    if (!anchor) return;
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("class", `move-target${move.captures ? " captures" : ""}`);
+    c.setAttribute("cx", anchor.x);
+    c.setAttribute("cy", anchor.y);
+    c.setAttribute("r", PIECE_R + 4);
+    c.setAttribute("stroke", COLORS[cp.color] || "#333");
+    markersLayer.appendChild(c);
+}
+
+function describeMove(move) {
+    if (move.captures) return "vyhodí soupeře";
+    if (move.from_home) return "nasadit";
+    if (move.status === "finished" || move.status === "home_lane") return "do domečku";
+    return "táhnout";
+}
+
+// Velká tlačítka pro figurky, kterými lze táhnout — na mobilu se malé figurky špatně trefují
+function renderMoveChoices(state, movable) {
+    const box = document.getElementById("move-choices");
+    if (!box) return;
+    box.innerHTML = "";
+    const cp = state.players?.find(p => p.player_id === state.current_player_id);
+    if (!cp || movable.size === 0) return;
+    let deployOffered = false;
+    cp.pieces.forEach((piece, idx) => {
+        if (!movable.has(piece.piece_id)) return;
+        const move = (state.movable_moves || []).find(m => m.piece_id === piece.piece_id) || {};
+        // Nasazení z domku je stejné pro kteroukoli figurku — stačí jedno tlačítko
+        if (move.from_home) {
+            if (deployOffered) return;
+            deployOffered = true;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "move-choice";
+        btn.style.borderColor = COLORS[cp.color] || "#667eea";
+        btn.innerHTML = `<span class="move-choice-num" style="background:${COLORS[cp.color]};color:${cp.color === "yellow" ? "#333" : "#fff"}">${idx + 1}</span><span class="move-choice-desc">${escapeHtml(describeMove(move))}</span>`;
+        btn.setAttribute("aria-label", `Figurka ${idx + 1}: ${describeMove(move)}`);
+        btn.addEventListener("click", () => sendMessage({ type: "move_piece", piece_id: piece.piece_id }));
+        btn.addEventListener("mouseenter", () => showMovePreview(piece.piece_id));
+        btn.addEventListener("mouseleave", () => showMovePreview(null));
+        btn.addEventListener("focus", () => showMovePreview(piece.piece_id));
+        btn.addEventListener("blur", () => showMovePreview(null));
+        box.appendChild(btn);
     });
 }
 
@@ -685,10 +944,19 @@ function showGameEndOverlay(winnerName) {
         <div class="game-end-box">
             <h2>Hra skončila!</h2>
             <p>Vyhrál: <strong>${escapeHtml(winnerName)}</strong></p>
-            <button class="btn-primary" onclick="sendMessage({type:'new_game'}); hideGameEndOverlay();">Nová hra</button>
-            <button class="btn-secondary" onclick="hideGameEndOverlay(); handleLeaveLobby();">Odejít</button>
+            <button type="button" class="btn-primary" data-action="new-game">Nová hra</button>
+            <button type="button" class="btn-secondary" data-action="leave">Odejít</button>
         </div>
     `;
+    // Bez inline onclick — CSP povoluje jen skripty ze souborů
+    overlay.querySelector('[data-action="new-game"]').addEventListener("click", () => {
+        sendMessage({ type: "new_game" });
+        hideGameEndOverlay();
+    });
+    overlay.querySelector('[data-action="leave"]').addEventListener("click", () => {
+        hideGameEndOverlay();
+        handleLeaveLobby();
+    });
     overlay.style.display = "flex";
 }
 

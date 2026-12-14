@@ -6,42 +6,44 @@ Real-time multiplayer webová aplikace pro hru Člověče, nezlob se (Ludo) v pr
 
 ## 📋 Popis
 
-Online verze klasické deskové hry Člověče, nezlob se pro 2-4 hráče nebo solo režim. Hra běží v reálném čase pomocí WebSocket komunikace. Všichni hráči se připojují do jednoho společného lobby a hrají spolu. Aplikace podporuje také solo režim, kde jeden hráč hraje za všechny barvy.
+Online verze klasické deskové hry Člověče, nezlob se pro 2–4 hráče nebo solo režim. Hra běží v reálném čase přes WebSocket. Každá hra má vlastní místnost se čtyřpísmenným kódem, který zakladatel pošle ostatním. V solo režimu hraje jeden hráč proti třem botům.
 
 ## ✨ Funkce
 
-- ✅ Real-time multiplayer hra pro 2-4 hráče
-- ✅ Solo režim - jeden hráč hraje za všechny barvy
-- ✅ WebSocket komunikace pro real-time aktualizace
-- ✅ Lobby systém s ready mechanikou
-- ✅ Automatické ukončení tahu při absenci legálních tahů
-- ✅ Reconnect funkcionalita při ztrátě spojení
-- ✅ SVG vizualizace hrací plochy
-- ✅ Box-style UI komponenty
-- ✅ Zobrazení statistik hráčů během hry
+- ✅ Real-time multiplayer hra pro 2–4 hráče v samostatných místnostech (kód místnosti)
+- ✅ Solo režim proti třem botům, kteří hrají sami
+- ✅ Animovaný pohyb figurek po políčkách a hod kostkou, zvýraznění posledního tahu
+- ✅ Náhled tahu (kam figurka dojde, koho vyhodí) a tlačítka pro volbu figurky
+- ✅ Mobilní rozvržení s kostkou v pevné liště dole
+- ✅ Lobby s výběrem barvy a připraveností hráčů
+- ✅ Automatické ukončení tahu, když hráč nemá legální tah
+- ✅ Návrat do hry po výpadku spojení (15 s na návrat)
+- ✅ Ukončení hry po 30 minutách neaktivity
+- ✅ SVG hrací plocha a statistiky hráčů
 
 ## 📖 Použití
 
-### Multiplayer režim (2-4 hráči)
+### Multiplayer režim (2–4 hráči)
 
-1. **Připojení**: Zadejte své jméno a klikněte na "Připojit se"
-2. **Lobby**: Počkejte na další hráče (minimálně 2, maximálně 4)
-3. **Výběr barvy**: Vyberte si barvu (pokud je dostupná)
-4. **Připravenost**: Klikněte na "Připraven" když jste připraveni začít
-5. **Spuštění hry**: Když jsou všichni připraveni, klikněte na "Spustit hru"
+1. **Založení hry**: Zadejte jméno a klikněte na „Vytvořit hru“. Zobrazí se kód místnosti.
+2. **Připojení**: Ostatní zadají jméno a kód místnosti a kliknou na „Připojit se“.
+3. **Výběr barvy**: Vyberte si volnou barvu.
+4. **Připravenost**: Klikněte na „Připraven“.
+5. **Spuštění hry**: Když jsou všichni připraveni, klikněte na „Spustit hru“.
 6. **Hraní**:
-   - Hoďte kostkou kliknutím na "Hodit kostkou"
-   - Pohybujte figurkami kliknutím na ně
-   - Pokud hodíte 6, můžete házet znovu
-   - Cíl: Dostat všechny 4 figurky do cíle
+   - Hoďte kostkou tlačítkem „Hodit kostkou“
+   - Táhněte kliknutím na zvýrazněnou figurku nebo na tlačítko s jejím číslem (najetím myší uvidíte, kam dojde)
+   - Bez figurky na ploše máte 3 pokusy o šestku, po šestce a tahu házíte znovu
+   - Na jednom políčku stojí jen jedna figurka: na soupeře vyhodíte, na vlastní nesmíte
+   - Do domečku je nutné trefit se přesně
+   - Cíl: obsadit všechna 4 políčka domečku
 
 ### Solo režim
 
-1. **Připojení**: Zadejte své jméno a klikněte na "Solo režim"
-2. **Automatické vytvoření botů**: Aplikace automaticky vytvoří virtuální hráče (boty) pro zbývající barvy při startu hry
-3. **Hraní**: Hrajete za všechny barvy - při každém tahu můžete vybrat, kterou barvou chcete táhnout (solo hráč je vždy na tahu)
-4. **Cíl**: Dostat všechny figurky všech barev do cíle
-5. **Ukončení**: Můžete kdykoliv ukončit hru pomocí tlačítka "Ukončit hru"
+1. **Spuštění**: Zadejte jméno a klikněte na „Solo režim“. Hra začne hned.
+2. **Boti**: Zbývající tři barvy hrají boti sami: házejí a táhnou s krátkou pauzou, abyste tahy viděli. Volí vyhození, nasazení a vstup do domečku a vyhýbají se políčkům, kde je může soupeř vyhodit.
+3. **Hraní**: Hrajete svou barvou, na tahu jste jen ve svém kole.
+4. **Ukončení**: Hru lze kdykoliv ukončit tlačítkem „Ukončit hru“, „Nová hra“ na konci začne rovnou další.
 
 ## 🚀 Deployment
 
@@ -49,60 +51,39 @@ Online verze klasické deskové hry Člověče, nezlob se pro 2-4 hráče nebo s
 
 - Docker a Docker Compose
 
-### Docker Compose
+### Vývoj (lokální build)
 
-Aplikace je připravena pro spuštění pomocí Docker Compose. Soubor `docker-compose.yml` obsahuje veškerou potřebnou konfiguraci.
-
-#### Spuštění
+V `docker-compose.yml` je aktivní sekce `build`.
 
 ```bash
 docker compose up -d --build
 ```
 
-Aplikace bude dostupná na `http://localhost` (port 80 je mapován na port 8000 v kontejneru)
+Aplikace bude dostupná na `http://localhost:8080` (port 8080 je mapován na port 8000 v kontejneru).
 
-#### Konfigurace
+### Produkce (image z GHCR)
 
-Aplikace je konfigurována pomocí `docker-compose.yml`:
+V `docker-compose.yml` zakomentujte `build` a odkomentujte `image`:
 
 ```yaml
 services:
   app:
-    # Pro vývoj použijte build:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    # Pro produkci použijte image z GHCR:
-    # image: ghcr.io/elvisek2020/web-clovece_nezlob_se:latest
-    container_name: web-clovece_nezlob_se
-    hostname: web-clovece_nezlob_se
-    restart: unless-stopped
-    ports:
-      - "80:8000"
-    environment:
-      - PYTHONUNBUFFERED=1
-      - LOG_LEVEL=INFO  # DEBUG, INFO, WARNING, ERROR, CRITICAL
-    # Pro produkci přidejte síťovou konfiguraci:
-    # networks:
-    #   core:
-    #     ipv4_address: 172.20.0.xxx
+    image: ghcr.io/elvisek2020/web-clovece_nezlob_se:latest
+```
 
-# Pro produkci odkomentujte:
-# networks:
-#   core:
-#     external: true
+```bash
+docker compose up -d
 ```
 
 #### Update aplikace
 
 ```bash
-docker compose pull
-docker compose up -d
+docker compose pull && docker compose up -d
 ```
 
 #### Rollback na konkrétní verzi
 
-V `docker-compose.yml` změňte image tag:
+V `docker-compose.yml` změňte tag image:
 
 ```yaml
 services:
@@ -110,14 +91,22 @@ services:
     image: ghcr.io/elvisek2020/web-clovece_nezlob_se:sha-<commit-sha>
 ```
 
-### GitHub Container Registry (GHCR)
+### Konfigurace (proměnné prostředí)
 
-Aplikace je dostupná jako Docker image z GitHub Container Registry:
+Vzor je v `.env.example`.
+
+| Proměnná | Výchozí | Popis |
+|---|---|---|
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. V produkci doporučeno `WARNING`. |
+| `CORS_ORIGINS` | `*` | Povolené adresy webu oddělené čárkou (např. `https://clovece.example.cz`). Kontroluje i hlavičku `Origin` u WebSocketu. `*` = bez kontroly. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IP adresy reverzní proxy, jejichž hlavičce `X-Forwarded-For` aplikace věří (čte ji uvicorn). Za Nginx Proxy Managerem nastavte jeho IP v dockerové síti. Bez proxy nechte výchozí hodnotu, jinak by šlo limity obejít podvrženou hlavičkou. |
+
+### GitHub Container Registry (GHCR)
 
 - **Latest**: `ghcr.io/elvisek2020/web-clovece_nezlob_se:latest`
 - **Konkrétní commit**: `ghcr.io/elvisek2020/web-clovece_nezlob_se:sha-<commit-sha>`
 
-Image je **veřejný** (public), takže není potřeba autentizace pro pull.
+Image je veřejný, pull nevyžaduje přihlášení. Workflow `.github/workflows/docker.yml` po každém push do `main` spustí testy a teprve po jejich úspěchu sestaví multi-arch image (`linux/amd64`, `linux/arm64`).
 
 ---
 
@@ -125,113 +114,104 @@ Image je **veřejný** (public), takže není potřeba autentizace pro pull.
 
 ### 🏗️ Architektura
 
-Aplikace je postavena jako **real-time multiplayer hra** s následujícími charakteristikami:
+- **Místnosti**: každá hra má vlastní místnost (`GameSession`) se čtyřpísmenným kódem, nejvýš 50 místností.
+- **WebSocket komunikace**: veškerá komunikace probíhá přes `/ws`.
+- **Server-side validace**: herní logika i kontrola tahů běží na serveru, frontend jen zobrazuje stav.
+- **In-memory storage**: data jsou jen v RAM, restart kontejneru ukončí rozehrané hry.
+- **SVG plocha**: figurky se umisťují na kotevní body v SVG.
 
-- **Single-lobby systém**: Všichni hráči se připojují do jednoho společného lobby
-- **WebSocket komunikace**: Veškerá real-time komunikace probíhá přes WebSocket
-- **State-less frontend**: Frontend pouze zobrazuje stav přijatý ze serveru
-- **Server-side validace**: Veškerá herní logika a validace probíhá na serveru
-- **In-memory storage**: Všechna data jsou uložena v RAM (žádná databáze)
-- **SVG vizualizace**: Hrací plocha je vizualizována pomocí SVG s anchor body pro pozicování figurek
+### 🔒 Bezpečnost
+
+- Limit 10 spojení a 5 her na IP, 60 zpráv za 10 s na spojení, zprávy nejvýš 4 KB.
+- IP klienta se bere ze spojení; `X-Forwarded-For` jen od proxy uvedené ve `FORWARDED_ALLOW_IPS`.
+- Jedno spojení = jeden hráč v jedné místnosti.
+- Kontrola typů všech vstupů, jméno jen z písmen, číslic, mezer, `-` a `_` (max. 20 znaků).
+- Token pro návrat do hry je náhodné UUID, porovnává se v konstantním čase.
+- Hlavičky `Content-Security-Policy` (skripty jen ze souborů), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+- Kontejner běží pod uživatelem bez oprávnění roota (UID 1000), API dokumentace je vypnutá.
 
 ### Technický stack
 
-**Backend:**
+**Backend:** FastAPI (Python 3.12), WebSockety, Uvicorn
 
-- FastAPI (Python 3.11+)
-- WebSockets pro real-time komunikaci
-- Uvicorn jako ASGI server
-- Python logging s konfigurovatelnou úrovní
+**Frontend:** Vanilla JavaScript, HTML5, CSS3, SVG
 
-**Frontend:**
-
-- Vanilla JavaScript (ES6+)
-- HTML5 + CSS3
-- WebSocket API
-- SVG pro vizualizaci hrací plochy
-
-**Deployment:**
-
-- Docker
-- Docker Compose
+**Deployment:** Docker, Docker Compose, GitHub Actions, GHCR
 
 ### 📁 Struktura projektu
 
 ```
 web-clovece_nezlob_se/
 ├── app/
-│   ├── __init__.py
-│   ├── models.py              # Datové modely (GameSession, Player, Piece, PieceStatus, GameStatus)
-│   └── game_logic.py          # Herní logika (inicializace, pohyb, kontrola výhry, validace)
+│   ├── models.py              # Datové modely (GameSession, Player, Piece, stavy)
+│   └── game_logic.py          # Pravidla hry (nasazení, pohyb, vyhození, cíl, střídání tahů)
 ├── static/
-│   ├── index.html             # Hlavní HTML stránka (login, lobby, game)
-│   ├── style.css              # Styly (box-style komponenty)
-│   ├── app.js                 # Frontend JavaScript (WebSocket komunikace, UI logika, SVG rendering)
-│   ├── favicon.ico            # Favicon
-│   └── images/
-│       ├── board_modern_52.svg # SVG hrací plocha s anchor body
-│       └── pozadi.png          # Pozadí hrací plochy
-├── _docs/
-│   ├── CHYBY_V_HERNI_LOGICE.md                    # Dokumentace nalezených chyb a oprav
-│   ├── CURSOR_REBUILD_TAHY_A_CIL.md              # Specifikace pravidel pohybu figurek
-│   ├── ARCHITEKTURA_A_NAVOD_PRO_PODOBNE_APLIKACE.md  # Architektura a návod
-│   ├── QUICK_START_GUIDE.md                      # Rychlý start
-│   └── ...                                       # Další dokumentace
-├── main.py                    # FastAPI aplikace + WebSocket endpoint
-├── requirements.txt           # Python závislosti
-├── Dockerfile                 # Docker image definice
-├── docker-compose.yml         # Docker Compose konfigurace
-└── README.md                  # Tato dokumentace
+│   ├── index.html             # Stránka (přihlášení, lobby, hra); __APP_VERSION__ doplní server
+│   ├── style.css
+│   ├── app.js                 # WebSocket komunikace, UI, vykreslení figurek
+│   ├── version.json           # Verze aplikace
+│   └── images/                # SVG hrací plocha a pozadí
+├── tests/                     # Testy (pytest)
+├── main.py                    # FastAPI aplikace, WebSocket endpoint, správa místností
+├── requirements.txt           # Závislosti aplikace
+├── requirements-dev.txt       # Závislosti pro testy
+├── .env.example               # Vzor konfigurace
+├── Dockerfile
+└── docker-compose.yml
 ```
 
 ### 🔧 API dokumentace
 
-#### WebSocket endpoint
+#### HTTP
 
-**URL**: `ws://localhost/ws` (nebo `ws://localhost:8000/ws` při lokálním vývoji)
+- `GET /` – hlavní stránka
+- `GET /health` – stav aplikace (`{"status": "ok", "rooms": N}`), používá ho healthcheck
 
-[Detailní popis API zpráv najdete v dokumentaci - `_docs/` nebo v kódu aplikace]
+#### WebSocket `/ws`
+
+Zprávy jsou JSON objekty s polem `type`.
+
+| Klient → server | Parametry |
+|---|---|
+| `create_room` | `name`, `solo_mode` (bool) |
+| `join_room` | `name`, `room_code` |
+| `reconnect` | `token` |
+| `select_color` | `color` (`red`, `blue`, `green`, `yellow`) |
+| `set_ready` | `ready` (bool) |
+| `start_game`, `roll_dice`, `skip_turn`, `leave_lobby`, `end_solo_game`, `new_game` | – |
+| `move_piece` | `piece_id` |
+
+Server posílá mimo jiné `joined`, `reconnected`, `lobby_state`, `game_state`, `game_started`, `dice_rolled`, `piece_moved`, `game_end`, `player_disconnected`, `game_reset` a `error`.
 
 ### 💻 Vývoj
 
-#### Přidání nových funkcí
+#### Spuštění bez Dockeru
 
-1. **Backend změny**:
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+```
 
-   - Herní logika: `app/game_logic.py`
-   - WebSocket endpoint: `main.py`
-   - Datové modely: `app/models.py`
-2. **Frontend změny**:
+```bash
+.venv/bin/uvicorn main:app --reload
+```
 
-   - UI logika: `static/app.js`
-   - HTML struktura: `static/index.html`
-   - Styly: `static/style.css` (používejte box-style komponenty)
-3. **SVG hrací plocha**:
+#### Testy
 
-   - `static/images/board_modern_52.svg` - anchor body pro pozicování figurek
-   - Formát: `track-{0..51}`, `home-{color}-{0..3}`, `lane-{color}-{0..3}`
+```bash
+.venv/bin/pytest
+```
 
-#### Testování
+Testy pokrývají pravidla hry, průběh hry přes WebSocket (lobby, tahy, odchod hráče, návrat po výpadku) a bezpečnost (validace vstupů, limity, hlavičky). Spouští se i v CI před buildem image.
 
-- **Multiplayer**: Otevřete aplikaci ve více prohlížečích nebo záložkách
-- **Solo režim**: Použijte tlačítko "Solo režim" pro testování bez dalších hráčů
-- **Logy**: Sledujte serverové logy pomocí `docker logs web-clovece_nezlob_se -f`
+#### Ruční testování
 
-#### Debugging
+- **Multiplayer**: otevřete aplikaci ve více oknech prohlížeče.
+- **Solo režim**: tlačítko „Solo režim“.
+- **Logy**: `docker logs web-clovece_nezlob_se -f`, pro detail `LOG_LEVEL=DEBUG`.
 
-- Nastavte `LOG_LEVEL=DEBUG` v `docker-compose.yml` pro detailní logy
-- Server loguje všechny důležité události s timestampy
-- Frontend loguje chyby do konzole prohlížeče
+#### Verze
 
-#### Úroveň logování (`LOG_LEVEL`)
-
-- `DEBUG` - zobrazí všechny logy včetně detailních debug informací (vývoj)
-- `INFO` - zobrazí informační logy (výchozí, vhodné pro testování)
-- `WARNING` - zobrazí pouze varování a chyby (doporučeno pro produkci)
-- `ERROR` - zobrazí pouze chyby (minimální logování)
-- `CRITICAL` - zobrazí pouze kritické chyby
-
-Pro produkci doporučujeme nastavit `LOG_LEVEL=WARNING` nebo `LOG_LEVEL=ERROR`.
+Verze je v `static/version.json`. Server ji při startu doplní do stránky a za odkazy na `style.css` a `app.js` (`?v=`), aby prohlížeč po vydání nenačítal staré soubory. Po změně CSS nebo JS verzi zvyšte.
 
 ### 🎨 UI/UX
 

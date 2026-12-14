@@ -1053,28 +1053,264 @@ button.solo-mode-btn.btn-secondary.active:hover {
 }
 
 /* In-game toast */
-.game-toast {
+.toast-stack {
     position: fixed;
     top: 80px;
     left: 50%;
-    transform: translateX(-50%) translateY(-20px);
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    z-index: 2000;
+    pointer-events: none;
+    width: max-content;
+    max-width: 90vw;
+}
+
+.game-toast {
     background: rgba(0, 0, 0, 0.85);
     color: #fff;
     padding: 12px 28px;
     border-radius: 8px;
     font-size: 0.95em;
     font-weight: 500;
-    z-index: 2000;
     opacity: 0;
+    transform: translateY(-20px);
     transition: opacity 0.3s, transform 0.3s;
-    pointer-events: none;
-    white-space: nowrap;
-    max-width: 90vw;
     text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.game-toast.error {
+    background: rgba(192, 57, 43, 0.95);
 }
 
 .game-toast.show {
     opacity: 1;
-    transform: translateX(-50%) translateY(0);
+    transform: translateY(0);
 }
 
+
+/* ── Kdo je na tahu, poslední hod, postup hráčů ── */
+.turn-info {
+    min-height: 1.4em;
+    margin: 0 0 10px;
+    padding: 6px 10px;
+    border-left: 4px solid transparent;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.04);
+    font-size: 0.95em;
+    text-align: center;
+}
+
+.turn-info:empty {
+    display: none;
+}
+
+.dice.stale {
+    opacity: 0.45;
+}
+
+.player-progress {
+    margin-top: 2px;
+    font-size: 0.8em;
+    color: #666;
+}
+
+/* ── Figurky na ploše ── */
+#pawns-layer .piece-body {
+    stroke: #333;
+    stroke-width: 3;
+}
+
+#pawns-layer .piece-hit {
+    pointer-events: none;
+}
+
+#pawns-layer .clickable {
+    cursor: pointer;
+}
+
+#pawns-layer .clickable .piece-hit {
+    pointer-events: all;
+}
+
+#pawns-layer .clickable .piece-body {
+    stroke: #ffc107;
+    stroke-width: 4;
+    animation: pawn-pulse 1.2s ease-in-out infinite;
+}
+
+#pawns-layer .preview .piece-body {
+    stroke: #fff;
+    stroke-width: 6;
+    animation: none;
+}
+
+#pawns-layer .last-moved .piece-body {
+    filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.95));
+}
+
+#pawns-layer .finished {
+    opacity: 0.85;
+}
+
+@keyframes pawn-pulse {
+    0%, 100% { stroke-width: 4; }
+    50% { stroke-width: 8; }
+}
+
+/* Stopa posledního tahu a náhled cíle */
+#markers-layer .move-trail {
+    fill: none;
+    stroke-width: 3;
+    stroke-dasharray: 6 5;
+    opacity: 0.7;
+}
+
+#markers-layer .move-target {
+    fill: rgba(255, 255, 255, 0.55);
+    stroke-width: 4;
+    stroke-dasharray: 8 6;
+}
+
+#markers-layer .move-target.captures {
+    fill: rgba(231, 76, 60, 0.25);
+}
+
+/* Hod kostkou */
+.dice.rolling {
+    animation: dice-shake 0.42s ease-in-out;
+}
+
+@keyframes dice-shake {
+    0% { transform: rotate(0) scale(1); }
+    25% { transform: rotate(-14deg) scale(1.08); }
+    50% { transform: rotate(12deg) scale(1.12); }
+    75% { transform: rotate(-8deg) scale(1.06); }
+    100% { transform: rotate(0) scale(1); }
+}
+
+/* Tlačítka figurek, kterými lze táhnout */
+.move-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+}
+
+.move-choices:not(:empty) {
+    margin-top: 10px;
+}
+
+.move-choice {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 6px 12px 6px 6px;
+    border: 2px solid #667eea;
+    border-radius: 22px;
+    background: #fff;
+    font-size: 0.9em;
+    cursor: pointer;
+}
+
+.move-choice:hover,
+.move-choice:focus-visible {
+    background: #f3f4ff;
+}
+
+.move-choice-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 2px solid #333;
+    font-weight: bold;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #pawns-layer .clickable .piece-body,
+    .dice.rolling { animation: none; }
+}
+
+/* ── Mobil: kostka, kdo je na tahu a volba figurky v pevné liště dole ── */
+@media (max-width: 950px) {
+    #game-screen .game-container {
+        padding-bottom: 190px !important;
+    }
+
+    #game-screen .dice-box {
+        position: fixed !important;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 1500;
+        display: grid !important;
+        grid-template-columns: auto 1fr;
+        grid-template-areas:
+            "turn turn"
+            "dice roll"
+            "moves moves";
+        align-items: center;
+        column-gap: 12px;
+        border-radius: 16px 16px 0 0 !important;
+        border-width: 2px 0 0 !important;
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom)) !important;
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.18) !important;
+    }
+
+    #game-screen .dice-box h3 {
+        display: none;
+    }
+
+    #game-screen .dice-box .turn-info {
+        grid-area: turn;
+        margin-bottom: 8px;
+    }
+
+    #game-screen .dice-box .dice {
+        grid-area: dice;
+        width: 54px !important;
+        height: 54px !important;
+        margin: 0 !important;
+        font-size: 1.8em !important;
+    }
+
+    #game-screen .dice-box #roll-dice-btn {
+        grid-area: roll;
+        margin: 0;
+    }
+
+    #game-screen .dice-box .move-choices {
+        grid-area: moves;
+    }
+
+    #game-screen .game-board {
+        max-width: calc(100vw - 16px);
+        max-height: calc(100vw - 16px);
+        width: calc(100vw - 16px);
+        height: calc(100vw - 16px);
+    }
+
+    #game-screen .game-board-container {
+        padding: 4px !important;
+    }
+}
+
+/* Desktop: postranní panel centrovat jen když se vejde. align-self: center ho u nízkých oken
+   posunul nad horní okraj (kostka nebyla vidět); auto okraje při nedostatku místa spadnou na 0. */
+@media (min-width: 951px) {
+    .game-sidebar {
+        align-self: auto;
+        margin-top: auto;
+        margin-bottom: auto;
+        max-height: 100%;
+        overflow-y: auto;
+        scrollbar-width: thin;
+    }
+}

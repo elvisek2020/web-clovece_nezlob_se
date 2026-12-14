@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.venv
+venv
+_docs
+_backup
+.cursor
+.claude
+__pycache__
+*.py[cod]
+.pytest_cache
+tests
+images
+README.md
+docker-compose.yml

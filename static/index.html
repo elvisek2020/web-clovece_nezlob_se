@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Člověče, nezlob se</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=__APP_VERSION__">
 </head>
 <body>
     <!-- Header - Nadpis společný pro všechny obrazovky -->
@@ -25,7 +25,7 @@
             </div>
             <button id="solo-mode-btn" class="btn-secondary solo-mode-btn">Solo režim</button>
             <div id="login-error" class="error-message"></div>
-            <div id="app-version" style="text-align: center; margin-top: 20px; font-size: 0.85em; color: #666;"></div>
+            <div id="app-version" style="text-align: center; margin-top: 20px; font-size: 0.85em; color: #666;">verze __APP_VERSION__</div>
         </div>
     </div>
 
@@ -56,8 +56,10 @@
                     <!-- Dice Info -->
                     <div class="box dice-box">
                         <h3>Kostka</h3>
+                        <div id="turn-info" class="turn-info" aria-live="polite"></div>
                         <div id="dice" class="dice">?</div>
                         <button id="roll-dice-btn" class="btn-primary" disabled>Hodit kostkou</button>
+                        <div id="move-choices" class="move-choices" aria-label="Figurky, kterými lze táhnout"></div>
                     </div>
 
                     <!-- Players Box -->
@@ -72,9 +74,9 @@
                         <div id="statistics-container" class="statistics-container"></div>
                     </div>
 
-                    <!-- Solo Mode: End Game Button -->
-                    <div id="solo-end-game-box" class="box" style="display: none;">
-                        <button id="end-game-btn" class="btn-secondary">Ukončit hru</button>
+                    <!-- Ukončení solo hry / odchod z multiplayer hry -->
+                    <div id="game-actions-box" class="box">
+                        <button id="end-game-btn" class="btn-secondary">Opustit hru</button>
                     </div>
                 </div>
 
@@ -88,6 +90,6 @@
         </div>
     </div>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=__APP_VERSION__"></script>
 </body>
 </html>

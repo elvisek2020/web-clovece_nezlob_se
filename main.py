@@ -2,10 +2,11 @@ from contextlib import asynccontextmanager
 import asyncio
 import string
 import secrets
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from pathlib import Path
 import json
 import re
 import uuid
@@ -16,8 +17,8 @@ from collections import defaultdict
 from typing import Dict, Optional
 from app.models import GameSession, Player, GameStatus, PieceStatus
 from app.game_logic import (
-    initialize_game, roll_dice, move_piece, end_turn,
-    check_game_end, can_move_piece, has_pieces_on_board, get_can_move_pawn_ids,
+    INITIAL_ROLL_ATTEMPTS, apply_roll, choose_bot_move, initialize_game, preview_move, roll_dice, move_piece,
+    end_turn, check_game_end, can_move_piece, has_pieces_on_board, get_can_move_pawn_ids,
 )
 
 log_level = os.getenv('LOG_LEVEL', 'INFO').upper()
@@ -31,18 +32,51 @@ logger = logging.getLogger(__name__)
 # --- Konfigurace ---
 MAX_WS_MESSAGE_SIZE = 4096
 MAX_CONNECTIONS_PER_IP = 10
-RATE_LIMIT_MESSAGES = 30
+RATE_LIMIT_MESSAGES = 60  # solo hráč hází i za boty, rychlé klikání nesmí narazit
 RATE_LIMIT_WINDOW = 10
 PLAYER_NAME_MAX_LENGTH = 20
-PLAYER_NAME_PATTERN = re.compile(r'^[\w\s\-áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]{1,20}$')
+# \w v Pythonu pokrývá i diakritiku; mezera jen obyčejná (žádné tabulátory a nové řádky)
+PLAYER_NAME_PATTERN = re.compile(r'^[\w \-]{1,20}$')
 WS_PING_INTERVAL = 30
 PLAYER_DISCONNECT_TIMEOUT = 120
 DISCONNECT_GRACE_PERIOD = 15
 CLEANUP_CHECK_INTERVAL = 15
 MAX_ROOMS = 50
+MAX_ROOMS_PER_IP = 5
 EMPTY_ROOM_TIMEOUT = 300  # smazat prázdnou místnost po 5 min
-GAME_INACTIVITY_TIMEOUT = 1800  # ukončit hru po 30 min neaktivity
+GAME_INACTIVITY_TIMEOUT = 1800  # zrušit místnost (lobby, hru i dohranou hru) po 30 min neaktivity
+
+COLOR_NAMES_CS = {"red": "Červený", "blue": "Modrý", "green": "Zelený", "yellow": "Žlutý"}
 ROOM_CODE_LENGTH = 4
+BOT_ACTION_DELAY = 0.8  # s mezi akcemi bota (hod, tah), aby hráč stihl sledovat animace
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+
+# Povolené originy pro WebSocket (a CORS). "*" = bez kontroly.
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+
+def load_version() -> str:
+    try:
+        return str(json.loads((STATIC_DIR / "version.json").read_text(encoding="utf-8")).get("version", ""))
+    except Exception:
+        return ""  # chybějící nebo poškozený soubor nesmí shodit aplikaci
+
+
+APP_VERSION = load_version()
 
 
 # ╔══════════════════════════════════════════════╗
@@ -72,12 +106,21 @@ def generate_room_code() -> str:
 
 
 def get_client_ip(websocket: WebSocket) -> str:
-    forwarded = websocket.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # X-Forwarded-For se tu ručně nečte (šlo by ho podvrhnout a obejít limity).
+    # Za reverzní proxy ho bezpečně zpracuje uvicorn podle FORWARDED_ALLOW_IPS.
     if websocket.client:
         return websocket.client.host
     return "unknown"
+
+
+def is_origin_allowed(origin: Optional[str]) -> bool:
+    if "*" in ALLOWED_ORIGINS:
+        return True
+    return origin in ALLOWED_ORIGINS
+
+
+def as_str(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
 def check_rate_limit(client_key: str) -> bool:
@@ -88,6 +131,13 @@ def check_rate_limit(client_key: str) -> bool:
         return True
     bucket.append(now)
     return False
+
+
+def release_connection(client_ip: str, conn_key: str):
+    ip_connections[client_ip] = max(0, ip_connections[client_ip] - 1)
+    if ip_connections[client_ip] == 0:
+        ip_connections.pop(client_ip, None)
+    rate_limit_buckets.pop(conn_key, None)
 
 
 def validate_player_name(name: str) -> Optional[str]:
@@ -111,6 +161,8 @@ def reset_room(room: GameSession):
     room.status = GameStatus.WAITING
     room.current_player_id = None
     room.last_dice_roll = 0
+    room.last_roll_value = 0
+    room.last_roll_player_id = None
     room.can_roll_dice = True
     room.initial_rolls_remaining = {}
     room.winner_id = None
@@ -122,6 +174,8 @@ def reset_room(room: GameSession):
 def delete_room(room_code: str):
     room = rooms.pop(room_code, None)
     if room:
+        if room.bot_task and not room.bot_task.done():
+            room.bot_task.cancel()
         for p in room.players:
             player_room.pop(p.player_id, None)
             player_tokens.pop(p.player_id, None)
@@ -191,16 +245,184 @@ async def send_lobby_state(room: GameSession):
     })
 
 
-async def send_game_state(room: GameSession):
+def movable_piece_ids(room: GameSession) -> list:
+    """Figurky, kterými může hráč na tahu právě táhnout (klient je jen zvýrazní)."""
+    if room.status != GameStatus.PLAYING or room.can_roll_dice or room.last_dice_roll <= 0:
+        return []
+    player = room.get_current_player()
+    return get_can_move_pawn_ids(room, player, room.last_dice_roll) if player else []
+
+
+def movable_moves(room: GameSession, piece_ids: list) -> list:
+    """Kam by tahnutelné figurky došly — klient podle toho ukáže náhled tahu."""
+    player = room.get_current_player()
+    if not player:
+        return []
+    moves = []
+    for piece in player.pieces:
+        if piece.piece_id not in piece_ids:
+            continue
+        preview = preview_move(room, player, piece, room.last_dice_roll)
+        if preview:
+            moves.append({
+                "piece_id": piece.piece_id,
+                "status": preview["status"].value,
+                "position": preview["position"],
+                "captures": preview["captured"] is not None,
+                "from_home": piece.status == PieceStatus.HOME,
+            })
+    return moves
+
+
+def game_state_message(room: GameSession) -> dict:
     state = room.to_dict()
     state["type"] = "game_state"
-    await broadcast_to_room(room, state)
+    state["movable_piece_ids"] = movable_piece_ids(room)
+    state["movable_moves"] = movable_moves(room, state["movable_piece_ids"])
+    return state
+
+
+async def send_game_state(room: GameSession):
+    await broadcast_to_room(room, game_state_message(room))
+    schedule_bots(room)
 
 
 async def send_game_state_to_player(pid: str, room: GameSession):
-    state = room.to_dict()
-    state["type"] = "game_state"
-    await send_to_player(pid, state)
+    await send_to_player(pid, game_state_message(room))
+
+
+def add_solo_bots(room: GameSession):
+    used = {p.color for p in room.players if p.color}
+    for color in [c for c in room.COLORS if c not in used]:
+        if len(room.players) >= 4:
+            break
+        bot = Player(
+            player_id=str(uuid.uuid4()),
+            name=f"Bot {COLOR_NAMES_CS.get(color, color)}",
+            token=str(uuid.uuid4()),
+            color=color,
+            is_bot=True,
+        )
+        bot.ready = True
+        room.players.append(bot)
+
+
+async def start_room_game(room: GameSession) -> Optional[str]:
+    """Spustí hru v místnosti. Vrací text chyby, nebo None."""
+    if room.status != GameStatus.WAITING:
+        return "Hra již běží"
+    if room.solo_mode:
+        for p in room.players:
+            p.ready = True
+        add_solo_bots(room)
+    elif len(room.players) < 2:
+        return "Potřebujete alespoň 2 hráče"
+    if not all(p.ready for p in room.players):
+        return "Všichni hráči musí být připraveni"
+    try:
+        initialize_game(room)
+    except ValueError as e:
+        return str(e)
+    room.last_activity = time.time()
+    await broadcast_to_room(room, {
+        "type": "game_started",
+        "message": "Hra začala!",
+        "solo_mode": room.solo_mode,
+    })
+    await send_game_state(room)
+    return None
+
+
+# ╔══════════════════════════════════════════════╗
+# ║  Hod, tah a boti                             ║
+# ╚══════════════════════════════════════════════╝
+
+async def perform_roll(room: GameSession, player: Player):
+    """Hod kostkou hráče na tahu (člověk i bot) a rozeslání výsledku."""
+    dice_value = roll_dice()
+    outcome = apply_roll(room, player, dice_value)
+    room.last_activity = time.time()
+    await broadcast_to_room(room, {
+        "type": "dice_rolled",
+        "player_id": player.player_id,
+        "player_name": player.name,
+        "dice_roll": dice_value,
+        "turn_ended": outcome["turn_ended"],
+        "attempts_left": outcome["attempts_left"],
+    })
+    await send_game_state(room)
+
+
+async def perform_move(room: GameSession, player: Player, piece_id: str) -> Optional[str]:
+    """Tah figurkou hráče na tahu. Vrací text chyby, nebo None."""
+    piece = next((p for p in player.pieces if p.piece_id == piece_id), None)
+    if not piece:
+        return "Figurka nenalezena"
+    if not can_move_piece(room, player, piece, room.last_dice_roll):
+        return "Nelze pohnout figurkou"
+
+    result = move_piece(room, player, piece, room.last_dice_roll)
+    room.last_activity = time.time()
+    await broadcast_to_room(room, {
+        "type": "piece_moved",
+        "player_id": player.player_id,
+        "player_name": player.name,
+        "result": result,
+    })
+
+    winner_id = check_game_end(room)
+    if winner_id:
+        winner = room.get_player(winner_id)
+        await broadcast_to_room(room, {
+            "type": "game_end",
+            "winner_id": winner_id,
+            "winner_name": winner.name if winner else "",
+        })
+    else:
+        end_turn(room, room.last_dice_roll, after_move=True)
+    await send_game_state(room)
+    return None
+
+
+def current_bot(room: GameSession) -> Optional[Player]:
+    if rooms.get(room.room_code) is not room or room.status != GameStatus.PLAYING:
+        return None
+    player = room.get_current_player()
+    return player if player and player.is_bot else None
+
+
+def schedule_bots(room: GameSession):
+    """Je-li na tahu bot, spustí (jednu) úlohu, která za boty hraje, dokud není na tahu člověk."""
+    if room.bot_task and not room.bot_task.done():
+        return
+    if current_bot(room):
+        room.bot_task = asyncio.create_task(run_bots(room))
+
+
+async def run_bots(room: GameSession):
+    try:
+        while True:
+            if not current_bot(room):
+                return
+            await asyncio.sleep(BOT_ACTION_DELAY)
+            bot = current_bot(room)
+            if not bot:
+                return
+            if room.can_roll_dice:
+                await perform_roll(room, bot)
+                continue
+            movable = movable_piece_ids(room)
+            piece_id = choose_bot_move(room, bot, room.last_dice_roll, movable)
+            if piece_id:
+                await perform_move(room, bot, piece_id)
+            else:
+                # Pojistka — bez možného tahu by apply_roll tah ukončil sám
+                end_turn(room, room.last_dice_roll)
+                await send_game_state(room)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(f"[BOT] Chyba v místnosti {room.room_code}: {e}")
 
 
 # ╔══════════════════════════════════════════════╗
@@ -223,6 +445,11 @@ async def schedule_disconnect_removal(pid: str):
 
 
 async def remove_dead_player(pid: str):
+    await remove_player_and_notify(pid, "se odpojil")
+
+
+async def remove_player_and_notify(pid: str, reason: str):
+    """Odebere hráče z místnosti a ostatním pošle nový stav (odpojení i odchod)."""
     room = get_player_room(pid)
     if not room:
         player_room.pop(pid, None)
@@ -233,84 +460,89 @@ async def remove_dead_player(pid: str):
 
     player = room.get_player(pid)
     player_name = player.name if player else "Neznámý"
-    logger.info(f"[CLEANUP] Odstraňuji neaktivního hráče {player_name} ({pid}) z místnosti {room.room_code}")
+    logger.info(f"[ROOM] Odebírám hráče {player_name} ({pid}) z místnosti {room.room_code}: {reason}")
 
     was_current = room.current_player_id == pid
+    nxt = room.get_next_player() if was_current else None
     remove_player_from_room(pid, room)
+
+    solo_owner_left = room.solo_mode and room.solo_player_id == pid
+    if not room.players or solo_owner_left:
+        delete_room(room.room_code)
+        return
 
     if room.status == GameStatus.PLAYING:
         if len(room.players) < 2 and not room.solo_mode:
             await broadcast_to_room(room, {
                 "type": "game_reset",
-                "message": f"{player_name} se odpojil — hra ukončena",
+                "message": f"{player_name} {reason} — hra ukončena",
             })
-            for p in list(room.players):
-                remove_player_from_room(p.player_id, room)
-            reset_room(room)
+            delete_room(room.room_code)
         elif was_current:
-            nxt = room.get_next_player()
+            if not nxt or nxt.player_id == pid:
+                nxt = room.players[0]
             if nxt:
                 room.current_player_id = nxt.player_id
                 room.can_roll_dice = True
                 room.last_dice_roll = 0
                 if not has_pieces_on_board(room, nxt):
-                    room.initial_rolls_remaining[nxt.player_id] = 3
+                    room.initial_rolls_remaining[nxt.player_id] = INITIAL_ROLL_ATTEMPTS
             await broadcast_to_room(room, {
                 "type": "player_disconnected",
-                "message": f"{player_name} se odpojil — pokračuje další hráč",
+                "message": f"{player_name} {reason} — pokračuje další hráč",
             })
             await send_game_state(room)
         else:
             await broadcast_to_room(room, {
                 "type": "player_disconnected",
-                "message": f"{player_name} se odpojil",
+                "message": f"{player_name} {reason}",
             })
             await send_game_state(room)
     elif room.status == GameStatus.WAITING:
         await send_lobby_state(room)
+    else:
+        await send_game_state(room)
 
 
 async def cleanup_task():
     while True:
         await asyncio.sleep(CLEANUP_CHECK_INTERVAL)
         try:
-            now = time.time()
-
-            # Mrtvé hráče (odpojení + timeout)
-            dead = [
-                pid for pid, ts in list(player_last_activity.items())
-                if now - ts > PLAYER_DISCONNECT_TIMEOUT and pid not in connected_clients
-            ]
-            for pid in dead:
-                await remove_dead_player(pid)
-
-            # Neaktivní hry (30 min bez aktivity)
-            inactive = [
-                (code, room) for code, room in list(rooms.items())
-                if room.status == GameStatus.PLAYING
-                and room.players
-                and now - room.last_activity > GAME_INACTIVITY_TIMEOUT
-            ]
-            for code, room in inactive:
-                logger.info(f"[CLEANUP] Místnost {code} ukončena pro neaktivitu ({GAME_INACTIVITY_TIMEOUT}s)")
-                await broadcast_to_room(room, {
-                    "type": "game_reset",
-                    "message": "Hra ukončena — 30 minut bez aktivity",
-                })
-                for p in list(room.players):
-                    remove_player_from_room(p.player_id, room)
-                reset_room(room)
-
-            # Prázdné místnosti
-            empty = [
-                code for code, room in list(rooms.items())
-                if not room.players and now - room.last_activity > EMPTY_ROOM_TIMEOUT
-            ]
-            for code in empty:
-                delete_room(code)
-
+            await run_cleanup(time.time())
         except Exception as e:
             logger.error(f"[CLEANUP] Chyba: {e}")
+
+
+async def run_cleanup(now: float):
+    """Jeden průchod úklidu (odděleně kvůli testům)."""
+    # Mrtvé hráče (odpojení + timeout)
+    dead = [
+        pid for pid, ts in list(player_last_activity.items())
+        if now - ts > PLAYER_DISCONNECT_TIMEOUT and pid not in connected_clients
+    ]
+    for pid in dead:
+        await remove_dead_player(pid)
+
+    # Neaktivní místnosti (lobby, hra i dohraná hra) — ping/pong se jako aktivita nepočítá
+    inactive = [
+        (code, room) for code, room in list(rooms.items())
+        if room.players and now - room.last_activity > GAME_INACTIVITY_TIMEOUT
+    ]
+    for code, room in inactive:
+        logger.info(f"[CLEANUP] Místnost {code} zrušena pro neaktivitu ({GAME_INACTIVITY_TIMEOUT}s)")
+        await broadcast_to_room(room, {
+            "type": "game_reset",
+            "message": "Místnost zrušena — 30 minut bez aktivity",
+        })
+        delete_room(code)
+
+    # Prázdné místnosti
+    empty = [
+        code for code, room in list(rooms.items())
+        if not room.players and now - room.last_activity > EMPTY_ROOM_TIMEOUT
+    ]
+    for code in empty:
+        delete_room(code)
 
 
 async def ping_clients():
@@ -339,19 +571,29 @@ async def lifespan(_app):
     t1.cancel()
     t2.cancel()
 
-app = FastAPI(title="Online Člověče, nezlob se", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="Online Člověče, nezlob se", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
-allowed_origins = os.getenv('CORS_ORIGINS', '*').split(',')
-app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_methods=["GET"], allow_headers=["*"])
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET"], allow_headers=["*"])
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
-@app.get("/")
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    return response
+
+
+INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace("__APP_VERSION__", APP_VERSION)
+
+
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def get_index():
-    return FileResponse("static/index.html")
+    return HTMLResponse(INDEX_HTML, headers={"Cache-Control": "no-cache"})
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
     return {"status": "ok", "rooms": len(rooms)}
 
@@ -364,12 +606,18 @@ async def health_check():
 async def websocket_endpoint(websocket: WebSocket):
     client_ip = get_client_ip(websocket)
 
-    if ip_connections[client_ip] >= MAX_CONNECTIONS_PER_IP:
+    if not is_origin_allowed(websocket.headers.get("origin")):
+        await websocket.close(code=1008, reason="Nepovolený původ")
+        return
+
+    if ip_connections.get(client_ip, 0) >= MAX_CONNECTIONS_PER_IP:
         await websocket.close(code=1008, reason="Příliš mnoho spojení")
         return
 
     await websocket.accept()
     ip_connections[client_ip] += 1
+    # Rate limit na spojení — hráči za jednou NAT si ho nesdílejí
+    conn_key = f"{client_ip}:{id(websocket)}"
     player_id = None
 
     try:
@@ -380,7 +628,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "error", "message": "Zpráva je příliš velká"})
                 continue
 
-            if check_rate_limit(client_ip):
+            if check_rate_limit(conn_key):
                 await websocket.send_json({"type": "error", "message": "Příliš mnoho požadavků"})
                 continue
 
@@ -390,7 +638,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "error", "message": "Neplatný formát zprávy"})
                 continue
 
-            msg_type = message.get("type", "unknown")
+            if not isinstance(message, dict) or not isinstance(message.get("type"), str):
+                await websocket.send_json({"type": "error", "message": "Neplatný formát zprávy"})
+                continue
+
+            msg_type = message["type"][:32]
 
             if msg_type == "pong":
                 if player_id:
@@ -406,9 +658,14 @@ async def websocket_endpoint(websocket: WebSocket):
             if msg_type not in ("game_state", "lobby_state", "pong"):
                 logger.info(f"[WS] {player_id or 'anon'}: {msg_type}")
 
+            # Jedno spojení = jeden hráč v jedné místnosti
+            if msg_type in ("create_room", "join_room", "reconnect") and player_id and get_player_room(player_id):
+                await websocket.send_json({"type": "error", "message": "Už jste v místnosti"})
+                continue
+
             # ── create_room ───────────────────────────────
             if msg_type == "create_room":
-                name = message.get("name", "").strip()
+                name = as_str(message.get("name"))
                 name_error = validate_player_name(name)
                 if name_error:
                     await websocket.send_json({"type": "error", "message": name_error})
@@ -418,9 +675,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_json({"type": "error", "message": "Maximální počet místností dosažen"})
                     continue
 
-                solo_mode = message.get("solo_mode", False)
+                if sum(1 for r in rooms.values() if r.creator_ip == client_ip) >= MAX_ROOMS_PER_IP:
+                    await websocket.send_json({"type": "error", "message": "Z této adresy je otevřeno příliš mnoho her"})
+                    continue
+
+                solo_mode = message.get("solo_mode") is True
                 code = generate_room_code()
-                room = GameSession(room_code=code, solo_mode=solo_mode)
+                room = GameSession(room_code=code, solo_mode=solo_mode, creator_ip=client_ip)
                 rooms[code] = room
 
                 player_id = str(uuid.uuid4())
@@ -447,17 +708,21 @@ async def websocket_endpoint(websocket: WebSocket):
                     "room_code": code,
                     "solo_mode": solo_mode,
                 })
-                await send_lobby_state(room)
+                if solo_mode:
+                    # Solo hra nemá na co čekat — rovnou start
+                    await start_room_game(room)
+                else:
+                    await send_lobby_state(room)
 
             # ── join_room ─────────────────────────────────
             elif msg_type == "join_room":
-                name = message.get("name", "").strip()
+                name = as_str(message.get("name"))
                 name_error = validate_player_name(name)
                 if name_error:
                     await websocket.send_json({"type": "error", "message": name_error})
                     continue
 
-                code = message.get("room_code", "").strip().upper()
+                code = as_str(message.get("room_code")).upper()
                 if not code or len(code) != ROOM_CODE_LENGTH:
                     await websocket.send_json({"type": "error", "message": "Neplatný kód místnosti"})
                     continue
@@ -511,14 +776,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # ── reconnect ─────────────────────────────────
             elif msg_type == "reconnect":
-                token = message.get("token")
+                token = as_str(message.get("token"))
                 if not token:
                     await websocket.send_json({"type": "error", "message": "Token je povinný"})
                     continue
 
                 player_id = None
                 for pid, t in player_tokens.items():
-                    if t == token:
+                    if secrets.compare_digest(t, token):
                         player_id = pid
                         break
 
@@ -533,8 +798,14 @@ async def websocket_endpoint(websocket: WebSocket):
                     player_id = None
                     continue
 
+                old_ws = connected_clients.get(player_id)
                 connected_clients[player_id] = websocket
                 player_last_activity[player_id] = time.time()
+                if old_ws is not None and old_ws is not websocket:
+                    try:
+                        await old_ws.close(code=4000, reason="Připojeno odjinud")
+                    except Exception:
+                        pass
 
                 pending = disconnect_tasks.pop(player_id, None)
                 if pending:
@@ -579,8 +850,10 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Chyba v WebSocket: {e}")
     finally:
-        ip_connections[client_ip] = max(0, ip_connections[client_ip] - 1)
-        if player_id:
+        release_connection(client_ip, conn_key)
+        # Hráč se mezitím mohl připojit novým spojením (reconnect) — to nesmíme odpojit.
+        # Pokud spojení už dřív vyřadil ping/broadcast (None), úklid proběhnout musí.
+        if player_id and connected_clients.get(player_id) in (websocket, None):
             connected_clients.pop(player_id, None)
             room = get_player_room(player_id)
             if room:
@@ -622,7 +895,7 @@ async def handle_room_message(
             return
 
         color = message.get("color")
-        if not color or color not in room.COLORS:
+        if not isinstance(color, str) or color not in room.COLORS:
             await websocket.send_json({"type": "error", "message": "Neplatná barva"})
             return
 
@@ -639,54 +912,22 @@ async def handle_room_message(
         player = room.get_player(player_id)
         if not player:
             return
-        player.ready = message.get("ready", False)
+        player.ready = message.get("ready") is True
+        if (not room.solo_mode and room.status == GameStatus.WAITING
+                and len(room.players) >= 2 and all(p.ready for p in room.players)):
+            # Všichni připraveni → hra startuje sama (dřív to dělal každý klient a vznikaly chyby)
+            error = await start_room_game(room)
+            if error:
+                await websocket.send_json({"type": "error", "message": error})
+                await send_lobby_state(room)
+            return
         await send_lobby_state(room)
 
     # ── start_game ────────────────────────────────
     elif msg_type == "start_game":
-        player = room.get_player(player_id)
-        if room.status != GameStatus.WAITING:
-            await websocket.send_json({"type": "error", "message": "Hra již běží"})
-            return
-
-        if room.solo_mode:
-            if len(room.players) < 1:
-                await websocket.send_json({"type": "error", "message": "Potřebujete alespoň 1 hráče"})
-                return
-            available_colors = room.COLORS.copy()
-            for p in room.players:
-                if p.color and p.color in available_colors:
-                    available_colors.remove(p.color)
-            while len(room.players) < 4 and available_colors:
-                vc = available_colors.pop(0)
-                vp = Player(
-                    player_id=str(uuid.uuid4()),
-                    name=f"Bot {vc.capitalize()}",
-                    token=str(uuid.uuid4()),
-                    color=vc,
-                )
-                vp.ready = True
-                room.players.append(vp)
-        else:
-            if len(room.players) < 2:
-                await websocket.send_json({"type": "error", "message": "Potřebujete alespoň 2 hráče"})
-                return
-
-        if not all(p.ready for p in room.players):
-            await websocket.send_json({"type": "error", "message": "Všichni hráči musí být ready"})
-            return
-
-        try:
-            initialize_game(room)
-            await broadcast_to_room(room, {
-                "type": "game_started",
-                "message": "Hra začala!",
-                "solo_mode": room.solo_mode,
-            })
-            await send_game_state(room)
-        except Exception as e:
-            logger.error(f"[START_GAME] Chyba: {e}")
-            await websocket.send_json({"type": "error", "message": "Chyba při spuštění hry"})
+        error = await start_room_game(room)
+        if error:
+            await websocket.send_json({"type": "error", "message": error})
 
     # ── roll_dice ─────────────────────────────────
     elif msg_type == "roll_dice":
@@ -694,63 +935,17 @@ async def handle_room_message(
             await websocket.send_json({"type": "error", "message": "Hra neběží"})
             return
 
-        if room.solo_mode:
-            if room.solo_player_id != player_id:
-                await websocket.send_json({"type": "error", "message": "Není váš tah"})
-                return
-            current_player = room.get_current_player()
-            if not current_player:
-                return
-            player = current_player
-        else:
-            if room.current_player_id != player_id:
-                await websocket.send_json({"type": "error", "message": "Není váš tah"})
-                return
-            player = room.get_player(player_id)
-            if not player:
-                return
+        # I v solo režimu hraje člověk jen svou barvou, za boty táhne server
+        player = room.get_player(player_id)
+        if room.current_player_id != player_id or not player:
+            await websocket.send_json({"type": "error", "message": "Není váš tah"})
+            return
 
         if not room.can_roll_dice:
             await websocket.send_json({"type": "error", "message": "Nemůžete házet kostkou"})
             return
 
-        dice_value = roll_dice()
-        room.last_dice_roll = dice_value
-
-        if dice_value == 6:
-            player.stats_sixes += 1
-
-        has_on_board = has_pieces_on_board(room, player)
-        current_pid = player.player_id if not room.solo_mode else room.current_player_id
-        can_move_ids = get_can_move_pawn_ids(room, player, dice_value)
-        has_valid = len(can_move_ids) > 0
-
-        if dice_value == 6:
-            if not has_valid:
-                end_turn(room, dice_value, after_move=False)
-            else:
-                room.can_roll_dice = False
-        elif has_on_board:
-            if not has_valid:
-                end_turn(room, dice_value, after_move=False)
-            else:
-                room.can_roll_dice = False
-        else:
-            initial = room.initial_rolls_remaining.get(current_pid, 0)
-            if initial > 0:
-                room.initial_rolls_remaining[current_pid] = initial - 1
-                room.can_roll_dice = True
-            else:
-                room.can_roll_dice = False
-                end_turn(room, dice_value, after_move=False)
-
-        await broadcast_to_room(room, {
-            "type": "dice_rolled",
-            "player_id": current_pid,
-            "player_name": player.name,
-            "dice_roll": dice_value,
-        })
-        await send_game_state(room)
+        await perform_roll(room, player)
 
     # ── move_piece ────────────────────────────────
     elif msg_type == "move_piece":
@@ -758,80 +953,42 @@ async def handle_room_message(
             await websocket.send_json({"type": "error", "message": "Hra neběží"})
             return
 
-        if room.solo_mode:
-            if room.solo_player_id != player_id:
-                await websocket.send_json({"type": "error", "message": "Není váš tah"})
-                return
-        else:
-            if room.current_player_id != player_id:
-                await websocket.send_json({"type": "error", "message": "Není váš tah"})
-                return
+        player = room.get_player(player_id)
+        if room.current_player_id != player_id or not player:
+            await websocket.send_json({"type": "error", "message": "Není váš tah"})
+            return
 
         if room.can_roll_dice:
             await websocket.send_json({"type": "error", "message": "Nejdříve hoďte kostkou"})
             return
 
         piece_id = message.get("piece_id")
-        if not piece_id:
+        if not isinstance(piece_id, str) or not piece_id:
             await websocket.send_json({"type": "error", "message": "piece_id je povinný"})
             return
 
-        current_player = room.get_current_player()
-        if not current_player:
-            return
-
-        player = current_player if room.solo_mode else room.get_player(player_id)
-        if not player:
-            return
-
-        piece = next((p for p in player.pieces if p.piece_id == piece_id), None)
-        if not piece:
-            await websocket.send_json({"type": "error", "message": "Figurka nenalezena"})
-            return
-
-        if not can_move_piece(room, player, piece, room.last_dice_roll):
-            await websocket.send_json({"type": "error", "message": "Nelze pohnout figurkou"})
-            return
-
         try:
-            result = move_piece(room, player, piece, room.last_dice_roll)
-            await broadcast_to_room(room, {
-                "type": "piece_moved",
-                "player_id": player_id,
-                "player_name": player.name,
-                "result": result,
-            })
-
-            winner_id = check_game_end(room)
-            if winner_id:
-                winner = room.get_player(winner_id)
-                await broadcast_to_room(room, {
-                    "type": "game_end",
-                    "winner_id": winner_id,
-                    "winner_name": winner.name,
-                })
-            else:
-                end_turn(room, room.last_dice_roll, after_move=True)
-
-            await send_game_state(room)
+            error = await perform_move(room, player, piece_id)
         except Exception as e:
             logger.error(f"[MOVE] Chyba: {e}")
-            await websocket.send_json({"type": "error", "message": "Nelze pohnout figurkou"})
+            error = "Nelze pohnout figurkou"
+        if error:
+            await websocket.send_json({"type": "error", "message": error})
 
     # ── skip_turn ─────────────────────────────────
     elif msg_type == "skip_turn":
         if room.status != GameStatus.PLAYING:
             return
 
-        if room.solo_mode:
-            if room.solo_player_id != player_id:
-                return
-        else:
-            if room.current_player_id != player_id:
-                return
+        if room.current_player_id != player_id:
+            return
 
         if room.can_roll_dice:
             await websocket.send_json({"type": "error", "message": "Nejdříve hoďte kostkou"})
+            return
+
+        if movable_piece_ids(room):
+            await websocket.send_json({"type": "error", "message": "Máte možný tah, tah nelze přeskočit"})
             return
 
         cp = room.get_current_player()
@@ -845,21 +1002,7 @@ async def handle_room_message(
 
     # ── leave_lobby ───────────────────────────────
     elif msg_type == "leave_lobby":
-        remove_player_from_room(player_id, room)
-
-        if room.status == GameStatus.WAITING:
-            if room.players:
-                await send_lobby_state(room)
-            else:
-                delete_room(room.room_code)
-        elif len(room.players) < 2 and not room.solo_mode:
-            reset_room(room)
-            room.players = []
-            await broadcast_to_room(room, {
-                "type": "game_reset",
-                "message": "Hra byla resetována — příliš málo hráčů",
-            })
-            delete_room(room.room_code)
+        await remove_player_and_notify(player_id, "odešel")
 
     # ── end_solo_game ─────────────────────────────
     elif msg_type == "end_solo_game":
@@ -878,10 +1021,14 @@ async def handle_room_message(
             return
 
         was_solo = room.solo_mode
+        solo_player_id = room.solo_player_id
         reset_room(room)
 
         if was_solo:
-            room.players = [p for p in room.players if p.player_id in player_tokens]
+            # Boti se při startu vytvoří znovu, solo režim zůstává
+            room.players = [p for p in room.players if p.player_id == solo_player_id]
+            room.solo_mode = True
+            room.solo_player_id = solo_player_id
 
         for p in room.players:
             p.ready = False
@@ -894,6 +1041,10 @@ async def handle_room_message(
                 piece.status = PieceStatus.HOME
                 piece.position = piece.home_position
 
+        if was_solo:
+            await start_room_game(room)
+            return
+
         await broadcast_to_room(room, {
             "type": "return_to_lobby",
             "message": "Nová hra — vracíme se do lobby",
@@ -901,4 +1052,4 @@ async def handle_room_message(
         await send_lobby_state(room)
 
     else:
-        await websocket.send_json({"type": "error", "message": f"Neznámý typ zprávy: {msg_type}"})
+        await websocket.send_json({"type": "error", "message": "Neznámý typ zprávy"})
