@@ -743,11 +743,11 @@ function updateStatistics(players, currentPlayerId) {
     if (!p?.stats) { container.innerHTML = "<div class='stat-item'>Žádné statistiky</div>"; return; }
     const s = p.stats;
     container.innerHTML = `
-        <div class="stat-item"><span class="stat-label">Tahy:</span><span class="stat-value">${s.turns||0}</span></div>
-        <div class="stat-item"><span class="stat-label">Nasazení:</span><span class="stat-value">${s.deployments||0}</span></div>
-        <div class="stat-item"><span class="stat-label">Pohyby:</span><span class="stat-value">${s.moves||0}</span></div>
-        <div class="stat-item"><span class="stat-label">Vyhození:</span><span class="stat-value">${s.captures||0}</span></div>
-        <div class="stat-item"><span class="stat-label">Šestky:</span><span class="stat-value">${s.sixes||0}</span></div>
+        <div class="stat-item"><span class="stat-label">Tahy</span><span class="stat-value">${s.turns||0}</span></div>
+        <div class="stat-item"><span class="stat-label">Nasazení</span><span class="stat-value">${s.deployments||0}</span></div>
+        <div class="stat-item"><span class="stat-label">Pohyby</span><span class="stat-value">${s.moves||0}</span></div>
+        <div class="stat-item"><span class="stat-label">Vyhození</span><span class="stat-value">${s.captures||0}</span></div>
+        <div class="stat-item"><span class="stat-label">Šestky</span><span class="stat-value">${s.sixes||0}</span></div>
     `;
 }
 
