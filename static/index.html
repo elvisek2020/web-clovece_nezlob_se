@@ -104,23 +104,30 @@
                         <h3>Hráči</h3>
                         <div id="players-container" class="players-container"></div>
                     </div>
-
-                    <!-- Statistics Box -->
-                    <div class="box statistics-box">
-                        <h3>Statistika</h3>
-                        <div id="statistics-container" class="statistics-container"></div>
-                    </div>
-
-                    <!-- Ukončení solo hry / odchod z multiplayer hry -->
-                    <div id="game-actions-box" class="box">
-                        <button id="end-game-btn" class="btn-secondary">Opustit hru</button>
-                    </div>
                 </div>
 
                 <!-- Game Board -->
                 <div class="box game-board-container">
                     <div id="game-board" class="game-board">
                         <!-- Hrací plocha bude vykreslena JavaScriptem -->
+                    </div>
+                </div>
+
+                <!-- Statistika, průběh hry a odchod: na širokém monitoru vpravo, jinak pod hráči -->
+                <div class="game-side-info">
+                    <div class="box statistics-box">
+                        <h3>Statistika</h3>
+                        <div id="statistics-container" class="statistics-container"></div>
+                    </div>
+
+                    <div class="box log-box">
+                        <h3>Průběh hry</h3>
+                        <ol id="game-log" class="game-log" role="log" aria-label="Průběh hry"></ol>
+                    </div>
+
+                    <!-- Ukončení solo hry / odchod z multiplayer hry -->
+                    <div id="game-actions-box" class="box">
+                        <button id="end-game-btn" class="btn-secondary">Opustit hru</button>
                     </div>
                 </div>
             </div>

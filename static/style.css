@@ -807,6 +807,13 @@ button.solo-mode-btn.btn-secondary.active:hover {
         order: 2; /* Sidebar pod herní plochou */
         align-self: stretch;
     }
+
+    .game-side-info {
+        order: 3;
+        width: 100%;
+        align-self: stretch;
+        gap: 15px;
+    }
     
     .game-board-container {
         order: 1; /* Herní plocha nahoře */
@@ -1179,17 +1186,28 @@ button.solo-mode-btn.btn-secondary.active:hover {
     }
 }
 
-/* ── Postranní panel hry: kompaktní hráči, statistika v dlaždicích ── */
+/* ── Panely hry: kompaktní hráči, statistika v dlaždicích, průběh hry ── */
 .game-sidebar .players-box,
-.game-sidebar .statistics-box {
+.game-side-info .statistics-box,
+.game-side-info .log-box {
     padding: 14px;
     border-radius: 12px;
     margin: 0;
 }
 
 .game-sidebar .players-box h3,
-.game-sidebar .statistics-box h3 {
-    margin-bottom: 10px;
+.game-side-info .statistics-box h3,
+.game-side-info .log-box h3 {
+    margin: 0 0 10px;
+    color: #667eea;
+    font-size: 1.1em;
+    text-align: center;
+}
+
+.game-side-info {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
 }
 
 .players-container {
@@ -1247,6 +1265,98 @@ button.solo-mode-btn.btn-secondary.active:hover {
     font-size: 0.72em;
 }
 
+/* Průběh hry: jeden řádek na hod, nejnovější nahoře */
+.log-box {
+    display: flex;
+    flex-direction: column;
+}
+
+.game-log {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    font-size: 0.88em;
+}
+
+.game-log:empty::before {
+    content: "Zatím žádné tahy";
+    padding: 4px 0;
+    color: #888;
+    text-align: center;
+}
+
+/* Řádek jako věta: jméno, kostka, co se stalo — dlouhý text se zalomí, jméno se nezkracuje */
+.log-entry {
+    flex-shrink: 0;
+    padding: 4px 8px;
+    border-left: 4px solid var(--log-color, #bbb);
+    border-radius: 6px;
+    background: #f5f5f7;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.log-entry:first-child {
+    background: #eef1ff;
+    animation: log-in 0.3s ease-out;
+}
+
+.log-who {
+    margin-right: 5px;
+    font-weight: 700;
+    color: var(--log-color, #333);
+    color: color-mix(in srgb, var(--log-color, #333) 80%, #000);
+}
+
+.log-die {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5em;
+    height: 1.5em;
+    margin-right: 5px;
+    vertical-align: -0.25em;
+    border-radius: 5px;
+    background: var(--log-color, #667eea);
+    color: #fff;
+    font-weight: 700;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.6);
+}
+
+.log-text {
+    color: #444;
+}
+
+.log-entry.log-capture {
+    background: #fff0ee;
+}
+
+.log-entry.log-system {
+    border-left-color: transparent;
+    background: transparent;
+    text-align: center;
+    font-style: italic;
+}
+
+.log-entry.log-system .log-text {
+    color: #667eea;
+}
+
+@keyframes log-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .log-entry:first-child { animation: none; }
+}
+
 #game-actions-box {
     margin: 0;
     padding: 0;
@@ -1260,11 +1370,14 @@ button.solo-mode-btn.btn-secondary.active:hover {
 }
 
 /* ── Desktop: herní obrazovka vyplní okno a neroluje ──
-   Vlevo panel, vpravo deska. Deska je čtverec podle volného místa (container query) a stojí
-   uprostřed okna pod nadpisem, dokud nezasahuje do panelu; jinak se k panelu přisune. */
+   Užší okno: vlevo sloupec (kostka, hráči, pod nimi statistika a průběh hry), vpravo deska.
+   Široké okno: kostka a hráči vlevo, deska uprostřed, statistika a průběh hry vpravo.
+   Deska je čtverec podle volného místa (container query). Na velkém monitoru se panely
+   zvětší přes --ui-zoom (zoom zvětší vše uvnitř, šířka sloupce roste stejně). */
 @media (min-width: 951px) {
     #game-screen {
-        --sidebar-w: 250px;
+        --ui-zoom: 1;
+        --sidebar-w: calc(250px * var(--ui-zoom));
         --side-gap: 20px;
     }
 
@@ -1286,22 +1399,51 @@ button.solo-mode-btn.btn-secondary.active:hover {
     #game-screen .game-main-area {
         display: grid;
         grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
-        gap: var(--side-gap);
+        grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+        column-gap: var(--side-gap);
+        row-gap: calc(12px * var(--ui-zoom));
         height: 100%;
-        align-items: center;
+        align-items: start;
     }
 
-    #game-screen .game-sidebar {
+    #game-screen .game-sidebar,
+    #game-screen .game-side-info {
+        zoom: var(--ui-zoom);
         width: auto;
         min-width: 0;
         max-width: none;
+        min-height: 0;
         max-height: 100%;
         margin: 0;
-        gap: 12px;
-        /* Jen záchrana pro hodně nízké okno — běžně se panel vejde celý */
+        /* Jen záchrana pro hodně nízké okno — běžně se vše vejde */
         overflow-y: auto;
         scrollbar-width: thin;
+    }
+
+    #game-screen .game-sidebar {
+        grid-column: 1;
+        grid-row: 1;
+        align-self: start;
+        gap: 12px;
+    }
+
+    #game-screen .game-side-info {
+        grid-column: 1;
+        grid-row: 2;
+        align-self: stretch;
+    }
+
+    /* Průběh hry vyplní zbylou výšku sloupce, posouvá se jen seznam */
+    #game-screen .log-box {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    /* Při volbě tahu v nízkém okně může seznam na chvíli úplně ustoupit */
+    #game-screen .game-log {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
     }
 
     #game-screen .dice-box {
@@ -1337,11 +1479,14 @@ button.solo-mode-btn.btn-secondary.active:hover {
     }
 
     #game-screen .game-board-container {
+        grid-column: 2;
+        grid-row: 1 / -1;
         container-type: size;
         align-self: stretch;
         justify-content: flex-start;
     }
 
+    /* Ve dvou sloupcích deska stojí uprostřed okna, dokud nezasahuje do panelu */
     #game-screen .game-board {
         --board: min(100cqw, 100cqh);
         width: var(--board);
@@ -1353,6 +1498,51 @@ button.solo-mode-btn.btn-secondary.active:hover {
 @media (min-width: 951px) and (max-width: 1149px) {
     #game-screen {
         --sidebar-w: 220px;
+    }
+}
+
+/* Široké okno: třetí sloupec vpravo pro statistiku a průběh hry */
+@media (min-width: 1200px) and (min-aspect-ratio: 8/5) {
+    #game-screen .game-main-area {
+        grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--sidebar-w);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    #game-screen .game-sidebar {
+        grid-row: 1;
+    }
+
+    #game-screen .game-board-container {
+        grid-row: 1;
+        justify-content: center;
+    }
+
+    #game-screen .game-board {
+        margin-left: 0;
+    }
+
+    #game-screen .game-side-info {
+        grid-column: 3;
+        grid-row: 1;
+    }
+}
+
+/* Velký monitor: větší panely (výška hlídá, aby se vešly i se 4 hráči a volbou tahu) */
+@media (min-width: 1600px) and (min-height: 950px) {
+    #game-screen {
+        --ui-zoom: 1.15;
+    }
+}
+
+@media (min-width: 1900px) and (min-height: 1100px) {
+    #game-screen {
+        --ui-zoom: 1.3;
+    }
+}
+
+@media (min-width: 2400px) and (min-height: 1350px) {
+    #game-screen {
+        --ui-zoom: 1.5;
     }
 }
 
@@ -1371,7 +1561,12 @@ button.solo-mode-btn.btn-secondary.active:hover {
         padding-bottom: 14px;
     }
 
-    #game-screen .game-sidebar {
+    #game-screen .game-main-area {
+        row-gap: 8px;
+    }
+
+    #game-screen .game-sidebar,
+    #game-screen .game-side-info {
         gap: 8px;
     }
 
@@ -1395,6 +1590,11 @@ button.solo-mode-btn.btn-secondary.active:hover {
     #game-screen .players-box h3,
     #game-screen .statistics-box h3 {
         display: none;
+    }
+
+    #game-screen .log-box h3 {
+        margin-bottom: 6px;
+        font-size: 0.95em;
     }
 
     #game-screen .dice-box .turn-info {
@@ -1427,7 +1627,8 @@ button.solo-mode-btn.btn-secondary.active:hover {
     }
 
     #game-screen .players-box,
-    #game-screen .statistics-box {
+    #game-screen .statistics-box,
+    #game-screen .log-box {
         padding: 8px;
     }
 }

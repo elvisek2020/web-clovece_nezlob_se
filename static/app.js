@@ -101,9 +101,10 @@ document.addEventListener("DOMContentLoaded", () => {
     playerName = sessionStorage.getItem("player_name");
     roomCode = sessionStorage.getItem("room_code");
 
-    const savedName = sessionStorage.getItem("player_name");
+    // Jméno si prohlížeč pamatuje i po zavření, ať ho hráč nemusí psát pořád znovu
+    const savedName = storageGet("player_name") || sessionStorage.getItem("player_name");
     const nameInput = document.getElementById("player-name");
-    if (savedName && nameInput) nameInput.value = savedName;
+    if (savedName && savedName !== "Hráč" && nameInput) nameInput.value = savedName;
 
     const codeInput = document.getElementById("room-code-input");
 
@@ -195,8 +196,17 @@ function getNameFromInput() {
     return name;
 }
 
+// localStorage v privátním okně může vyhodit výjimku — nesmí shodit zbytek skriptu
+function storageGet(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function storageSet(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* bez zapamatování */ }
+}
+
 function getBotCount() {
-    const n = Number(localStorage.getItem("solo_bots"));
+    const n = Number(storageGet("solo_bots"));
     return n >= 1 && n <= 3 ? n : 3;
 }
 
@@ -204,7 +214,7 @@ function initBotCount() {
     const buttons = document.querySelectorAll(".bot-count [data-bots]");
     const render = () => buttons.forEach(b => b.setAttribute("aria-checked", String(Number(b.dataset.bots) === getBotCount())));
     buttons.forEach(b => b.addEventListener("click", () => {
-        localStorage.setItem("solo_bots", b.dataset.bots);
+        storageSet("solo_bots", b.dataset.bots);
         render();
     }));
     render();
@@ -301,7 +311,9 @@ function handleMessage(message) {
         case "player_connection_lost":
         case "player_disconnected":
         case "player_reconnected":
-            if (message.message) showToast(message.message);
+            if (!message.message) break;
+            if (isGameScreen()) addLogEntry({ text: message.message, kind: "system" });
+            else showToast(message.message);
             break;
 
         case "game_reset":
@@ -314,7 +326,9 @@ function handleMessage(message) {
             playerId = message.player_id;
             token = message.token;
             roomCode = message.room_code;
-            playerName = document.getElementById("player-name")?.value.trim() || "Hráč";
+            const typedName = document.getElementById("player-name")?.value.trim();
+            playerName = typedName || "Hráč";
+            if (typedName) storageSet("player_name", typedName);
 
             sessionStorage.setItem("token", token);
             sessionStorage.setItem("player_id", playerId);
@@ -342,6 +356,8 @@ function handleMessage(message) {
             break;
 
         case "game_started":
+            clearGameLog();
+            addLogEntry({ text: "Hra začala", kind: "system" });
             showScreen("game-screen");
             break;
 
@@ -354,15 +370,17 @@ function handleMessage(message) {
         case "dice_rolled": {
             const roller = currentGameState?.players?.find(p => p.player_id === message.player_id);
             rollDiceAnimation(message.dice_roll, roller?.color || null);
-            announceRoll(message);
+            logRoll(message);
             break;
         }
 
         case "piece_moved":
             lastMovedPieceId = message.result?.piece_id || null;
+            logMove(message);
             break;
 
         case "game_end":
+            addLogEntry({ text: `Vítěz: ${message.winner_name}`, kind: "system" });
             showGameEndDialog(message.winner_name);
             break;
 
@@ -402,6 +420,7 @@ function clearSession() {
     playerId = null;
     roomCode = null;
     isReady = false;
+    clearGameLog();
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
 }
 
@@ -502,13 +521,102 @@ function pluralAttempts(n) {
     return `${n} pokusů`;
 }
 
-function announceRoll(message) {
-    const who = message.player_id === playerId ? "Vy" : message.player_name;
-    if (message.attempts_left > 0) {
-        showToast(`${who}: ${message.dice_roll} — ještě ${pluralAttempts(message.attempts_left)} o šestku`);
-    } else if (message.turn_ended) {
-        showToast(`${who}: ${message.dice_roll} — žádný možný tah`);
+// ── Průběh hry ───────────────────────────────────
+// Jeden řádek na hod: kdo, číslo na kostce a co se stalo. Tah doplní řádek svého hodu.
+// Nejnovější nahoře; texty bez slovesa v osobě, ať sedí na „Vy“ i na jména.
+
+const LOG_LIMIT = 80;
+let pendingLogEntry = null; // { playerId, textEl } — hod, ke kterému ještě přijde tah
+
+const MOVE_TEXT = {
+    piece_exited_home: n => `nasazení figurky ${n}`,
+    piece_moved: n => `tah figurkou ${n}`,
+    piece_entered_lane: n => `figurka ${n} do domečku`,
+    piece_moved_in_lane: n => `figurka ${n} v domečku`,
+    piece_finished: n => `figurka ${n} v cíli`,
+};
+
+function isGameScreen() {
+    return !document.getElementById("game-screen")?.classList.contains("hidden");
+}
+
+function findPlayer(id) {
+    return currentGameState?.players?.find(p => p.player_id === id) || null;
+}
+
+function logName(id, fallback) {
+    return id === playerId ? "Vy" : (findPlayer(id)?.name || fallback || "");
+}
+
+function addLogEntry({ playerIdOf = null, name = "", die = null, text = "", kind = "" }) {
+    const list = document.getElementById("game-log");
+    if (!list) return null;
+    const li = document.createElement("li");
+    li.className = "log-entry" + (kind ? ` log-${kind}` : "");
+    const color = findPlayer(playerIdOf)?.color;
+    if (color) li.style.setProperty("--log-color", COLORS[color]);
+    if (name) {
+        const who = document.createElement("span");
+        who.className = "log-who";
+        who.textContent = name;
+        li.appendChild(who);
     }
+    if (die) {
+        const d = document.createElement("span");
+        d.className = "log-die";
+        d.textContent = die;
+        d.setAttribute("aria-label", `kostka ${die}`);
+        li.appendChild(d);
+    }
+    const t = document.createElement("span");
+    t.className = "log-text";
+    t.textContent = text;
+    li.appendChild(t);
+    list.prepend(li);
+    while (list.children.length > LOG_LIMIT) list.lastElementChild.remove();
+    return li;
+}
+
+function clearGameLog() {
+    const list = document.getElementById("game-log");
+    if (list) list.innerHTML = "";
+    pendingLogEntry = null;
+}
+
+function logRoll(message) {
+    let text;
+    if (message.attempts_left > 0) text = `ještě ${pluralAttempts(message.attempts_left)} o šestku`;
+    else if (message.turn_ended) text = "žádný možný tah";
+    else text = "volba tahu…";
+    const li = addLogEntry({
+        playerIdOf: message.player_id,
+        name: logName(message.player_id, message.player_name),
+        die: message.dice_roll,
+        text,
+    });
+    const waitsForMove = li && !message.turn_ended && !(message.attempts_left > 0);
+    pendingLogEntry = waitsForMove ? { playerId: message.player_id, textEl: li.querySelector(".log-text") } : null;
+}
+
+function logMove(message) {
+    const r = message.result || {};
+    const player = findPlayer(message.player_id);
+    const idx = player?.pieces?.findIndex(p => p.piece_id === r.piece_id) ?? -1;
+    const n = idx >= 0 ? idx + 1 : "";
+    const describe = MOVE_TEXT[(r.action || "").replace(/_and_captured$/, "")];
+    let text = describe ? describe(n) : "tah";
+    if (r.captured_player_id) {
+        const victim = r.captured_player_id === playerId ? "vaše figurka" : logName(r.captured_player_id, "soupeř");
+        text += ` · vyhození: ${victim}`;
+    }
+    if (pendingLogEntry && pendingLogEntry.playerId === message.player_id) {
+        pendingLogEntry.textEl.textContent = text;
+        if (r.captured_player_id) pendingLogEntry.textEl.closest(".log-entry")?.classList.add("log-capture");
+    } else {
+        const li = addLogEntry({ playerIdOf: message.player_id, name: logName(message.player_id, message.player_name), text });
+        if (r.captured_player_id) li?.classList.add("log-capture");
+    }
+    pendingLogEntry = null;
 }
 
 // ── Lobby UI ─────────────────────────────────────
